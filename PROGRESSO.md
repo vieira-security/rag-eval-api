@@ -59,7 +59,20 @@
   - O índice é sempre gerado numa pasta temporária com o `--chunk-size`/`--overlap` pedidos; o `.index/` só é lido como cache e nunca é alterado (testado comparando os bytes).
   - LLM fora do ar, modelo de embeddings indisponível e dataset inconsistente viram mensagem sem traceback (o do LLM sugere `--no-llm`).
 - Testes sem rede (embedder falso, LLM falso e um "LLM oráculo" que responde o trecho-chave citando a fonte que o contém): recall@k e MRR com casos conhecidos, citação que sustenta vs. não sustenta (o caso `[931:1451]` do PR 4), "não sei" certo vs. indevido, `--no-llm`, `--top-k`, `--chunk-size` sem mexer no `.index/`, formato do relatório e erros. Testes reais em `tests/test_eval_integration.py`, marcados `slow` (só recuperação) e `ollama` (ponta a ponta, também com o modelo real de embeddings), fora do CI.
-- README: seção "Avaliação" (o que cada métrica mede e por que importa, como rodar) e tabela de resultados `chunk_size` 800 vs. 500 e `llama3.2:3b` vs. `qwen2.5:3b` **com TODO**: os modelos não rodam no sandbox; os números reais serão preenchidos depois de uma rodada local.
+- README: seção "Avaliação" (o que cada métrica mede e por que importa, como rodar), resultados reais com interpretação e "Limitações conhecidas" atualizadas com os números medidos. A CLI confere que cada trecho-chave existe no documento; a unicidade é garantida pelo teste do dataset.
+- Validado fora do sandbox: CI verde (131 testes), `pytest -m slow` (5 passed), `pytest -m ollama` (3 passed) e `.index/` intacto depois do `--chunk-size`.
+- Resultados reais (`top_k=3`, embedder `paraphrase-multilingual-MiniLM-L12-v2`, CPU; citação inválida 0% (0/15) nas três):
+
+  | Configuração | recall@1 | recall@3 | MRR | resposta contém o fato | citação sustenta | "não sei" certo | "não sei" indevido |
+  |---|---|---|---|---|---|---|---|
+  | `chunk_size=800`, `overlap=150`, `llama3.2:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 100% (11/11) | 63.6% (7/11) | 100% (4/4) | 0% (0/11) |
+  | `chunk_size=500`, `overlap=100`, `llama3.2:3b` | 81.8% (9/11) | 90.9% (10/11) | 0.886 | 90.9% (10/11) | 81.8% (9/11) | 100% (4/4) | 0% (0/11) |
+  | `chunk_size=800`, `overlap=150`, `qwen2.5:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 63.6% (7/11) | 36.4% (4/11) | 100% (4/4) | 0% (0/11) |
+
+  - Chunk 800: o trecho certo sempre entra no top-3, mas só vem em 1º em 54,5%. O `llama3.2:3b` acerta o fato em 11/11, mas a citação sustenta só 7/11 (costuma citar o 1º chunk; caso "30 dias corridos").
+  - Chunk 500/100: recall@1 e citação que sustenta sobem para 81,8% e o caso dos 30 dias se resolve; em troca, "quando os pontos expiram" cai para o 4º lugar, sai do top-3 e a resposta erra (recall@3 e fato caem para 90,9%).
+  - `qwen2.5:3b` não foi melhor na geração (fato 63,6%, citação 36,4%), em parte por respostas curtas demais para a comparação estrita ("20" ≠ "20 pessoas").
+  - Decisão: manter o padrão 800/150 com `llama3.2:3b` por enquanto. Testar overlap e `top_k=5` depois.
 - Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
 
 ## Roadmap
@@ -78,8 +91,8 @@ Pendente para depois: suporte a PDF na ingestão.
 
 ## Próximo passo
 
-**PR 6: avaliação rodando no CI.**
-- Preencher antes a tabela de resultados do README com uma rodada real (`chunk_size` 800 vs. 500, `llama3.2:3b` vs. `qwen2.5:3b`) e decidir o `chunk_size` padrão com base nela.
-- Job no GitHub Actions que roda `python -m rag_eval.evaluate --no-llm` com o modelo real de embeddings (com cache do download do modelo) e **falha se recall@3 ou MRR ficarem abaixo de um limite mínimo**, definido a partir dos números reais com uma folga.
+**PR 6: avaliação rodando no CI, só de recuperação (sem LLM).**
+- Job no GitHub Actions que roda `python -m rag_eval.evaluate --no-llm` com o modelo real de embeddings (com cache do download do modelo) e **falha se recall@3 ficar abaixo de um piso mínimo**, definido a partir dos números reais (hoje 100% com 800/150) com uma folga.
 - Publicar `reports/eval.json` como artefato do job, para ver por pergunta onde errou.
 - A geração (LLM) continua fora do CI: precisa de um Ollama com modelo baixado e é lenta em CPU.
+- Depois: testar outros `overlap` e `top_k=5` com a avaliação antes de mudar o padrão.

@@ -146,11 +146,11 @@ Opções: `-k` (quantidade de resultados, padrão 3) e `--index-dir` (padrão `.
 
 ### Limitações conhecidas
 
-Pontos que a avaliação do PR 5 deve medir antes de mudar qualquer parâmetro (ver [Avaliação](#avaliação): recall@1 vs. recall@3, `chunk_size` 800 vs. 500 e "citação sustenta a resposta"):
+Pontos levantados nos PRs 3 e 4 e agora medidos pela [avaliação](#avaliação) (ver "Resultados"):
 
-- **Limite de 128 tokens do modelo:** o texto além disso é ignorado no embedding. Com `chunk_size=800`, 5 dos 7 chunks de `data/sample/` passam desse limite, então o fim deles não influencia a busca. Um `chunk_size` em torno de 500 caberia melhor.
-- **O documento certo nem sempre vem com o trecho certo em 1º:** para "Em quantos dias posso trocar um livro?", o modelo real acha o documento certo (`politica-de-trocas.md`), mas o chunk com "30 dias corridos" fica em 2º lugar. Por isso a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
-- **Citação válida não garante que o trecho sustenta a frase:** para "Em quantos dias posso trocar um livro?", o `llama3.2:3b` respondeu certo (30 dias corridos), mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém esse fato (ele está em `[0:625]`). `invalid_citations` só confere se o número citado existe entre as fontes, não se o trecho apoia a afirmação; o PR 5 precisa medir se as citações apontam para os trechos esperados.
+- **Limite de 128 tokens do modelo:** o texto além disso é ignorado no embedding. Com `chunk_size=800`, 5 dos 7 chunks de `data/sample/` passam desse limite, então o fim deles não influencia a busca. Medido: com `chunk_size=500` e `overlap=100`, recall@1 sobe de 54,5% para 81,8%, mas recall@3 cai de 100% para 90,9% ("quando os pontos expiram" vai para o 4º lugar). Por isso o padrão continua 800/150 por enquanto.
+- **O documento certo nem sempre vem com o trecho certo em 1º:** para "Em quantos dias posso trocar um livro?", o chunk com "30 dias corridos" fica em 2º lugar. Medido: com `chunk_size=800`, o trecho certo está no top-3 em 11/11 perguntas (recall@3 = 100%), mas em 1º só em 6/11 (recall@1 = 54,5%).
+- **Citação válida não garante que o trecho sustenta a frase:** no caso dos 30 dias, o `llama3.2:3b` respondeu certo, mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém o fato (ele está em `[0:625]`). `invalid_citations` só confere se o número existe; a métrica "citação sustenta a resposta" mede isso: com 800/150 o modelo acerta o fato em 11/11, mas a citação sustenta só 7/11 (em geral ele cita o 1º chunk). Com 500/100 sobe para 9/11 e o caso dos 30 dias se resolve.
 
 ## Perguntas com citações (`POST /ask`)
 
@@ -257,7 +257,7 @@ A avaliação responde a uma pergunta simples: **o RAG acerta, e dá para confia
 - **4 fora do escopo** (Pix, endereço, livros usados, preço do frete), com resposta esperada "não sei".
   `{"id": "fora-pix", "question": "A livraria aceita pagamento com Pix?", "expected_answer": "não sei"}`
 
-Um teste garante que cada trecho-chave existe de verdade, e uma única vez, no documento indicado. A CLI também confere isso antes de rodar.
+Um teste do dataset garante que cada trecho-chave existe de verdade, e uma única vez, no documento indicado. A CLI confere, antes de rodar, que cada trecho-chave existe no documento indicado (a unicidade fica a cargo do teste).
 
 ### Métricas
 
@@ -303,16 +303,37 @@ A saída é uma tabela com as métricas agregadas e uma linha por pergunta (`ran
 
 ### Resultados
 
-Com os documentos de `data/sample/`, `overlap=150` e `top_k=3`:
+Rodada real com os documentos de `data/sample/`:
 
 | Configuração | recall@1 | recall@3 | MRR | resposta contém o fato | citação sustenta | "não sei" certo | "não sei" indevido |
 |---|---|---|---|---|---|---|---|
-| `chunk_size=800`, `llama3.2:3b` | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| `chunk_size=500`, `llama3.2:3b` | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| `chunk_size=800`, `qwen2.5:3b` | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| `chunk_size=800`, `overlap=150`, `llama3.2:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 100% (11/11) | 63.6% (7/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=500`, `overlap=100`, `llama3.2:3b` | 81.8% (9/11) | 90.9% (10/11) | 0.886 | 90.9% (10/11) | 81.8% (9/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=800`, `overlap=150`, `qwen2.5:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 63.6% (7/11) | 36.4% (4/11) | 100% (4/4) | 0% (0/11) |
 
-> TODO: preencher com uma rodada real (os números dependem dos modelos, que não rodam no CI):
-> `uv run python -m rag_eval.evaluate`, `uv run python -m rag_eval.evaluate --chunk-size 500` e `OLLAMA_MODEL=qwen2.5:3b uv run python -m rag_eval.evaluate`.
+Taxa de citação inválida: 0% (0/15) nas três configurações; `top_k=3`; embedder `paraphrase-multilingual-MiniLM-L12-v2`; CPU.
+
+Comando de cada linha:
+
+```bash
+uv run python -m rag_eval.evaluate
+```
+
+```bash
+uv run python -m rag_eval.evaluate --chunk-size 500 --overlap 100
+```
+
+```bash
+OLLAMA_MODEL=qwen2.5:3b uv run python -m rag_eval.evaluate
+```
+
+**Interpretação:**
+
+- **Chunk 800:** o trecho certo entra no top-3 em todas as 11 perguntas do escopo (recall@3 = 100%), mas só em 54,5% delas vem em 1º.
+- **`llama3.2:3b`:** acertou o fato nas 11 e disse "não sei" nas 4 fora do escopo, porém a citação sustentou a resposta em só 7/11: em geral ele cita o 1º chunk, que nem sempre contém o fato (o caso "30 dias corridos").
+- **Chunk 500 e overlap 100:** recall@1 e a citação que sustenta sobem para 81,8% e esse caso de troca se resolve. Em troca, "quando os pontos expiram" cai para o 4º lugar, sai do top-3 enviado ao LLM e a resposta erra (recall@3 e fato na resposta caem para 90,9%).
+- **`qwen2.5:3b`:** no mesmo chunk 800, não foi melhor na geração (fato 63,6%, citação 36,4%), em parte por respostas curtas demais para a comparação estrita ("20" ≠ "20 pessoas").
+- **Conclusão:** mantemos o padrão (800/150, `llama3.2:3b`) por enquanto. Próximo passo é testar overlap e `top_k=5` e, no PR 6, um piso de recall@3 no CI.
 
 Os testes padrão usam embedder e LLM falsos (sem rede), então conferem o cálculo das métricas, não a qualidade dos modelos. A avaliação rodando no CI, com um piso mínimo para as métricas de recuperação, fica para o PR 6.
 
