@@ -18,6 +18,10 @@ from pathlib import Path
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt"})
 
 
+class DocumentEncodingError(ValueError):
+    """Um arquivo suportado não está em UTF-8."""
+
+
 @dataclass(frozen=True, slots=True)
 class Document:
     """Um documento carregado do disco.
@@ -44,21 +48,28 @@ def load_documents(folder: str | Path) -> list[Document]:
 
     Raises:
         NotADirectoryError: se `folder` não existir ou não for uma pasta.
+        DocumentEncodingError: se algum arquivo `.md`/`.txt` não estiver em UTF-8.
     """
     root = Path(folder)
     if not root.is_dir():
         raise NotADirectoryError(f"Pasta não encontrada: {root}")
 
     documents = [
-        Document(
-            id=path.relative_to(root).as_posix(),
-            source_path=path,
-            text=path.read_text(encoding="utf-8"),
-        )
+        Document(id=path.relative_to(root).as_posix(), source_path=path, text=_read_utf8(path))
         for path in root.rglob("*")
         if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
     ]
     return sorted(documents, key=lambda doc: doc.id)
+
+
+def _read_utf8(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise DocumentEncodingError(
+            f"{path} não está em UTF-8 (byte inválido na posição {exc.start}). "
+            "Converta o arquivo para UTF-8 e tente de novo."
+        ) from exc
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -77,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         documents = load_documents(args.folder)
-    except NotADirectoryError as exc:
+    except (NotADirectoryError, DocumentEncodingError) as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
 

@@ -2,9 +2,18 @@ from pathlib import Path
 
 import pytest
 
-from rag_eval.ingest import Document, load_documents, main
+from rag_eval.ingest import Document, DocumentEncodingError, load_documents, main
 
-SAMPLE_DIR = Path(__file__).resolve().parent.parent / "data" / "sample"
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_DIR = ROOT / "data" / "sample"
+
+# Saída exata documentada no README (seção "Ingestão e chunking").
+EXPECTED_CLI_OUTPUT = """\
+  horario-e-contato.txt: 832 caracteres, 2 chunks
+  politica-de-trocas.md: 1452 caracteres, 3 chunks
+  programa-de-fidelidade.md: 1108 caracteres, 2 chunks
+3 documentos, 7 chunks (chunk_size=800, overlap=150)
+"""
 
 
 def test_load_sample_folder() -> None:
@@ -49,13 +58,35 @@ def test_missing_folder_raises(tmp_path: Path) -> None:
         load_documents(tmp_path / "nao-existe")
 
 
-def test_cli_prints_summary(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_output_matches_readme(capsys: pytest.CaptureFixture[str]) -> None:
     exit_code = main([str(SAMPLE_DIR)])
 
-    out = capsys.readouterr().out
     assert exit_code == 0
-    assert "3 documentos" in out
-    assert "chunks" in out
+    assert capsys.readouterr().out == EXPECTED_CLI_OUTPUT
+    assert EXPECTED_CLI_OUTPUT in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_non_utf8_file_raises_clear_error(tmp_path: Path) -> None:
+    (tmp_path / "latin1.md").write_bytes("Política de trocas".encode("latin-1"))
+
+    with pytest.raises(DocumentEncodingError, match="latin1.md não está em UTF-8"):
+        load_documents(tmp_path)
+
+
+def test_cli_non_utf8_file_shows_friendly_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "ok.md").write_text("texto", encoding="utf-8")
+    (tmp_path / "latin1.txt").write_bytes("promoção".encode("latin-1"))
+
+    exit_code = main([str(tmp_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert captured.err.startswith("Erro: ")
+    assert "latin1.txt não está em UTF-8" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_cli_missing_folder_returns_error(tmp_path: Path) -> None:

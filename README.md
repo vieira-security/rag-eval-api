@@ -35,8 +35,8 @@ Pergunta ──► /ask ──► Recuperação (top-k) ◄───────
 |---|---|
 | Ingestão | Lê os documentos `.md` e `.txt` (PDF fica para depois) e extrai o texto com metadados |
 | Chunking | Divide o texto em trechos com sobreposição, guardando a origem de cada um |
-| Embeddings | Converte os trechos em vetores com um modelo local |
-| Recuperação | Busca os trechos mais relevantes para a pergunta em um vector store local |
+| Embeddings | Converte os trechos em vetores com um modelo local (fastembed/ONNX, sem chave de API) |
+| Recuperação | Busca os trechos mais relevantes para a pergunta em um vector store local (numpy) |
 | Geração com citações | O LLM responde usando só os trechos recuperados e cita cada fonte |
 | Avaliação | Dataset de perguntas e respostas de referência, com métricas de recuperação e de resposta |
 
@@ -93,6 +93,54 @@ O tamanho do chunk e a sobreposição (em caracteres) podem ser ajustados com `-
 - Formatos suportados por enquanto: **apenas `.md` e `.txt`**. Outros arquivos da pasta são ignorados. Suporte a PDF fica para um PR futuro.
 - Cada chunk guarda o documento de origem e as posições inicial e final no texto original, que serão usadas nas citações.
 - Os documentos em [`data/sample/`](data/sample/) são de uma livraria fictícia e servirão de base para a avaliação.
+- Arquivos `.md`/`.txt` precisam estar em **UTF-8**. Se algum não estiver, o comando para com uma mensagem indicando o arquivo (sem traceback).
+
+## Indexação e busca
+
+Gera os embeddings dos chunks e salva o índice em `.index/` (pasta ignorada pelo git):
+
+```bash
+uv run python -m rag_eval.index data/sample
+```
+
+Saída esperada:
+
+```
+3 documentos, 7 chunks (chunk_size=800, overlap=150)
+Modelo: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+Embeddings: 7 calculados, 0 reaproveitados do cache
+Índice salvo em .index/
+```
+
+Na primeira execução o modelo (~220 MB) é baixado do Hugging Face e fica em cache no disco; não precisa de chave de API. Rodando de novo sem mudar os documentos, a linha vira `0 calculados, 7 reaproveitados do cache`: só os chunks novos ou alterados passam pelo modelo.
+
+Depois, busque os trechos mais relevantes para uma pergunta:
+
+```bash
+uv run python -m rag_eval.search "Em quantos dias posso trocar um livro?"
+```
+
+Cada resultado mostra o score (similaridade de cosseno), o documento de origem, as posições `[start:end]` do trecho no texto original (que serão usadas nas citações) e o id do chunk, seguidos do começo do trecho:
+
+```
+Top 3 de 7 chunks para: Em quantos dias posso trocar um livro?
+
+1. score <score> | <documento> [<start>:<end>] | chunk <id do chunk>
+   <primeiros 160 caracteres do trecho>…
+2. ...
+3. ...
+```
+
+<!-- TODO: trocar o formato acima pela saída real com data/sample (o modelo não pôde ser baixado no ambiente em que o PR 3 foi escrito). -->
+
+Opções: `-k` (quantidade de resultados, padrão 3) e `--index-dir` (padrão `.index`), nos dois comandos; `--chunk-size` e `--overlap` no `index`.
+
+### Decisões
+
+- **Interface `Embedder`** (`Protocol` com `model_name` e `embed(textos) -> matriz`): o resto do código não depende do fastembed. Os testes usam um embedder falso e determinístico, e trocar de modelo ou de provedor é uma classe nova.
+- **Modelo padrão: `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`** via [fastembed](https://github.com/qdrant/fastembed) (ONNX Runtime, sem torch). Entre os modelos suportados pelo fastembed, é o menor treinado com português (~50 idiomas, 384 dimensões, ~220 MB). As alternativas multilíngues são de 4 a 10 vezes maiores (`paraphrase-multilingual-mpnet-base-v2`, `multilingual-e5-large`, `jina-embeddings-v3`, `embeddinggemma-300m`) ou são embeddings estáticos de qualidade menor (`potion-multilingual-128M`). Limitação conhecida: o modelo considera no máximo 128 tokens por texto, então o fim de chunks longos (800 caracteres) pode ser ignorado no embedding. A avaliação do PR 5 vai dizer se vale reduzir o `chunk_size` ou trocar de modelo.
+- **Vector store com numpy, sem Chroma/FAISS:** com poucos documentos, a busca exata (um produto matriz-vetor sobre vetores normalizados) leva milissegundos, não tem aproximação e é fácil de explicar e testar. O índice são dois arquivos legíveis: `vectors.npz` (matriz float32) e `chunks.json` (modelo usado e metadados de cada chunk). Trocaria por FAISS/hnswlib ao passar de ~100 mil chunks (quando a força bruta começa a pesar na latência) e por Chroma/Qdrant/pgvector se precisar de atualização concorrente, filtros por metadados ou de servir o índice para vários processos.
+- **Cache por id de chunk:** o id é um hash do documento, da posição e do texto, então id igual significa trecho igual. Ao reindexar, vetores de ids já presentes no índice anterior são reaproveitados; chunks removidos saem do índice. O cache é descartado se o modelo mudar, e a busca recusa um índice gerado com outro modelo.
 
 ## Testes e lint
 
@@ -102,7 +150,13 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request.
+O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request. Os testes padrão usam um embedder falso e **não baixam modelo nenhum**, então o CI continua rápido.
+
+Há também testes de integração com o modelo real, marcados com `@pytest.mark.slow` e fora da execução padrão. Para rodá-los (baixa o modelo na primeira vez):
+
+```bash
+uv run pytest -m slow
+```
 
 ## Configuração
 
@@ -119,6 +173,11 @@ src/rag_eval/        # pacote da aplicação
   main.py            #   API FastAPI
   ingest.py          #   carregamento de documentos (.md, .txt)
   chunking.py        #   divisão em chunks com posições no texto original
+  embeddings.py      #   interface Embedder e implementação com fastembed
+  vector_store.py    #   vector store em memória (numpy), salvo em .npz + .json
+  retrieval.py       #   indexação com cache e busca top-k com metadados de citação
+  index.py           #   CLI: python -m rag_eval.index
+  search.py          #   CLI: python -m rag_eval.search
 data/sample/         # documentos de exemplo (fictícios)
 tests/               # testes (pytest)
 .github/workflows/   # CI
