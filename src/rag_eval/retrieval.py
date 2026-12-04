@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from rag_eval.chunking import Chunk
-from rag_eval.embeddings import Embedder
+from rag_eval.embeddings import Embedder, EmbeddingError
 from rag_eval.vector_store import VectorStore
 
 DEFAULT_TOP_K = 3
@@ -95,14 +95,22 @@ class Retriever:
         self.embedder = embedder
 
     def search(self, question: str, k: int = DEFAULT_TOP_K) -> list[SearchResult]:
-        """Os `k` trechos mais similares a `question`, do maior score ao menor."""
+        """Os `k` trechos mais similares a `question`, do maior score ao menor.
+
+        Raises:
+            ValueError: pergunta vazia ou `k` inválido.
+            EmbeddingError: o embedder falhou (ex.: não conseguiu baixar o modelo).
+        """
         if not question.strip():
             raise ValueError("a pergunta está vazia")
         if k <= 0:
             raise ValueError("k deve ser maior que zero")
         if len(self.store) == 0:
             return []
-        query_vector = np.asarray(self.embedder.embed([question]))[0]
+        try:
+            query_vector = np.asarray(self.embedder.embed([question]))[0]
+        except Exception as exc:
+            raise EmbeddingError(self.embedder.model_name, str(exc)) from exc
         return [
             SearchResult(
                 chunk_id=chunk.id,
