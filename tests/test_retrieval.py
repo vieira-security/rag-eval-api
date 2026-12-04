@@ -5,6 +5,7 @@ import pytest
 
 from conftest import FakeEmbedder
 from rag_eval.chunking import Chunk, chunk_documents
+from rag_eval.embeddings import EmbeddingError
 from rag_eval.ingest import load_documents
 from rag_eval.retrieval import Retriever, build_index
 from rag_eval.vector_store import VectorStore
@@ -146,3 +147,19 @@ def test_retriever_rejects_other_model_and_bad_input(
         retriever.search("   ")
     with pytest.raises(ValueError):
         retriever.search("livro", k=0)
+
+
+def test_search_wraps_embedder_failure(
+    sample_chunks: list[Chunk], fake_embedder: FakeEmbedder
+) -> None:
+    store, _ = build_index(sample_chunks, fake_embedder)
+    retriever = Retriever(store, fake_embedder)
+
+    def broken(texts):
+        raise RuntimeError("sem rede")
+
+    fake_embedder.embed = broken
+
+    with pytest.raises(EmbeddingError, match="sem rede") as info:
+        retriever.search("livro")
+    assert info.value.model_name == fake_embedder.model_name

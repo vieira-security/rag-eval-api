@@ -18,6 +18,18 @@ import numpy as np
 DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
+class EmbeddingError(RuntimeError):
+    """O modelo de embeddings falhou (download, carregamento ou execução).
+
+    Attributes:
+        model_name: o modelo que falhou.
+    """
+
+    def __init__(self, model_name: str, message: str) -> None:
+        super().__init__(message)
+        self.model_name = model_name
+
+
 @runtime_checkable
 class Embedder(Protocol):
     """Qualquer coisa que transforme textos em vetores.

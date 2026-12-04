@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -11,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
 from rag_eval import __version__
-from rag_eval.embeddings import FastEmbedEmbedder
+from rag_eval.embeddings import EmbeddingError, FastEmbedEmbedder
 from rag_eval.generation import answer_question
 from rag_eval.index import DEFAULT_INDEX_DIR
 from rag_eval.llm import LLM, LLMUnavailableError, llm_from_env
@@ -19,6 +20,8 @@ from rag_eval.retrieval import DEFAULT_TOP_K, Retriever
 from rag_eval.vector_store import METADATA_FILE, IndexNotFoundError, VectorStore
 
 MAX_TOP_K = 20
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="rag-eval-api",
@@ -115,7 +118,11 @@ class AskResponse(BaseModel):
     "/ask",
     tags=["rag"],
     response_model=AskResponse,
-    responses={503: {"description": "Índice não gerado ou LLM fora do ar."}},
+    responses={
+        503: {
+            "description": "Índice não gerado, modelo de embeddings indisponível ou LLM fora do ar."
+        }
+    },
 )
 def ask(
     request: AskRequest,
@@ -125,6 +132,19 @@ def ask(
     """Responde à pergunta usando só os trechos recuperados, com citações [n]."""
     try:
         result = answer_question(request.question, retriever, llm, k=request.top_k)
+    except EmbeddingError as exc:
+        # O detalhe técnico vai para o log do servidor; o cliente recebe só o que fazer.
+        logger.warning("Falha no modelo de embeddings '%s'", exc.model_name, exc_info=exc)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Modelo de embeddings indisponível: não foi possível carregar "
+                f"'{exc.model_name}'. Na primeira execução ele é baixado do Hugging Face "
+                "(~220 MB) e fica em cache (pasta de FASTEMBED_CACHE_PATH). Verifique a "
+                "conexão e o espaço em disco e tente de novo; para baixá-lo antes, rode: "
+                "uv run python -m rag_eval.index data/sample"
+            ),
+        ) from None
     except LLMUnavailableError as exc:
         raise HTTPException(status_code=503, detail=f"LLM indisponível: {exc}") from None
 

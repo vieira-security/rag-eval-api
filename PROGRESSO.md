@@ -36,6 +36,7 @@
 - Limitações registradas no README, para o PR 5 medir:
   - o modelo lê no máximo 128 tokens, e 5 dos 7 chunks de exemplo passam disso (com `chunk_size=800`); um `chunk_size` em torno de 500 caberia melhor;
   - para "Em quantos dias posso trocar um livro?", o documento certo vem em 1º, mas o chunk com "30 dias corridos" fica em 2º; a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
+  - (PR 4) citação válida não garante suporte: na mesma pergunta, o `llama3.2:3b` respondeu "30 dias corridos" citando `[931:1451]`, trecho que não contém o fato; é preciso medir se o trecho citado sustenta a resposta, não só se o número existe.
 
 ### PR 4: geração com citações e endpoint `/ask` (em revisão)
 - `src/rag_eval/llm.py`: interface `LLM` (`Protocol` com `model_name` e `generate(prompt) -> str`) e erro `LLMUnavailableError` com mensagem amigável. Implementação padrão `OllamaLLM` (httpx, `POST /api/generate`, sem streaming, temperatura 0) e opcional `OpenAICompatibleLLM` (`/chat/completions`, chave opcional). `llm_from_env()` escolhe pelo ambiente (`LLM_PROVIDER`, `OLLAMA_*`, `OPENAI_*`, `LLM_TIMEOUT_SECONDS`).
@@ -44,8 +45,10 @@
 - `POST /ask` (`{question, top_k?}` → `{answer, citations[{n, document_id, start, end, snippet, score, chunk_id}], invalid_citations, unknown, model, top_k}`). Índice ausente e LLM fora do ar viram 503 com mensagem que diz como resolver, sem traceback. LLM e retriever entram por `Depends` e são trocados nos testes com `app.dependency_overrides`. O índice é recarregado se for regerado com a API no ar.
 - Testes sem rede: LLM falso e embedder falso (prompt numerado, extração, citação inválida, "não sei", índice vazio, `/ask` feliz, índice ausente, LLM fora do ar, validação) e cliente Ollama/OpenAI com `httpx.MockTransport` (payload, offline, timeout, modelo ausente, respostas inválidas). Teste real com Ollama marcado `@pytest.mark.ollama`, fora do CI (`uv run pytest -m ollama`).
 - `httpx` passou de dependência de desenvolvimento para dependência da aplicação. `.env.example` com placeholders. Nenhum segredo no código.
-- Pendente: a saída real do `curl` no README está como TODO (não havia Ollama nem acesso ao download do modelo no ambiente deste PR).
-- Ainda não tratado: falha ao baixar/carregar o modelo de embeddings durante o `/ask` vira 500 genérico (sem traceback para o cliente).
+- Falha ao baixar/carregar o modelo de embeddings durante o `/ask` também vira 503 com mensagem amigável (o que falhou e como resolver); o erro técnico vai só para o log do servidor. `Retriever.search` envolve falhas do embedder em `EmbeddingError`. Teste com um embedder falso que levanta erro.
+- Validado com Ollama real (`llama3.2:3b`) fora do sandbox: CI verde, `pytest -m slow` e `pytest -m ollama` passam, `/ask` e a resposta "não sei" funcionando. A resposta real do `curl` para "A que horas a loja abre no domingo?" está no README (~6 s em CPU), e um teste confere que o exemplo segue o formato da API e que `snippet == documento[start:end]`.
+- README: aviso de que o `curl | sh` do Ollama no Linux pede sudo, com a página oficial de download como alternativa.
+- Limitação registrada para o PR 5 medir: em "Em quantos dias posso trocar um livro?", o modelo respondeu certo (30 dias corridos), mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém o fato (ele está em `[0:625]`). `invalid_citations` só confere se o número existe, não se o trecho sustenta a frase.
 
 ## Roadmap
 
@@ -65,6 +68,6 @@ Pendente para depois: suporte a PDF na ingestão.
 
 **PR 5: dataset de avaliação e métricas.** Um conjunto de perguntas sobre `data/sample/` com resposta de referência e os trechos/documentos esperados, mais um script que roda a avaliação e gera um relatório. Métricas:
 - **Recuperação:** recall@k (ex.: recall@1 e recall@3) e MRR, por documento e por trecho com o fato-chave.
-- **Resposta:** acerto do fato-chave, taxa de citações válidas (`invalid_citations`), se as citações apontam para os trechos esperados e se perguntas fora dos documentos recebem "não sei" (`unknown`).
+- **Resposta:** acerto do fato-chave, taxa de citações válidas (`invalid_citations`), **se o trecho citado contém o fato que sustenta a resposta** (não só se o número existe; ver o caso "30 dias corridos" citando `[931:1451]`) e se perguntas fora dos documentos recebem "não sei" (`unknown`).
 - **Medir as limitações já registradas:** o limite de 128 tokens do modelo de embeddings com `chunk_size=800` (comparar com ~500) e o caso "Em quantos dias posso trocar um livro?", em que o chunk com "30 dias corridos" fica em 2º lugar (recall@1 vs. recall@3). Também comparar `llama3.2:3b` com `qwen2.5:3b` no formato das citações.
 - Tudo rodando sem rede nos testes padrão (embedder e LLM falsos); a avaliação com modelos reais fica marcada e fora do CI até o PR 6.

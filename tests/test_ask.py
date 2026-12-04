@@ -1,5 +1,6 @@
 """POST /ask com retriever e LLM trocados por injeção de dependência (sem rede/modelo)."""
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,10 +13,20 @@ from rag_eval.chunking import chunk_documents
 from rag_eval.generation import UNKNOWN_ANSWER
 from rag_eval.ingest import load_documents
 from rag_eval.llm import OllamaLLM
-from rag_eval.main import app, get_llm, get_retriever
+from rag_eval.main import AskResponse, CitationOut, app, get_llm, get_retriever
 from rag_eval.retrieval import Retriever, build_index
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "data" / "sample"
+
+
+class BrokenEmbedder:
+    """Embedder falso que falha como o fastembed sem conseguir baixar o modelo."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+
+    def embed(self, texts):
+        raise RuntimeError(f"Could not download model {self.model_name} from any source.")
 
 
 @pytest.fixture
@@ -117,6 +128,26 @@ def test_ask_with_llm_offline_returns_503_without_traceback(
     assert "Traceback" not in response.text
 
 
+def test_ask_with_embedding_model_failure_returns_503_without_traceback(
+    client: TestClient, fake_embedder: FakeEmbedder, fake_llm: FakeLLM
+) -> None:
+    store, _ = build_index(chunk_documents(load_documents(SAMPLE_DIR)), fake_embedder)
+    broken = BrokenEmbedder(model_name=fake_embedder.model_name)
+    use(Retriever(store, broken), fake_llm)
+
+    response = client.post("/ask", json={"question": "horário de domingo"})
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail.startswith(
+        f"Modelo de embeddings indisponível: não foi possível carregar '{broken.model_name}'"
+    )
+    assert "uv run python -m rag_eval.index data/sample" in detail
+    assert "Could not download" not in response.text  # erro técnico só no log
+    assert "Traceback" not in response.text
+    assert fake_llm.prompts == []
+
+
 @pytest.mark.parametrize(
     "payload",
     [{}, {"question": "   "}, {"question": "oi", "top_k": 0}, {"question": "oi", "top_k": 21}],
@@ -128,3 +159,15 @@ def test_ask_rejects_invalid_input(
 
     assert client.post("/ask", json=payload).status_code == 422
     assert fake_llm.prompts == []
+
+
+def test_readme_ask_example_matches_api_format() -> None:
+    readme = (SAMPLE_DIR.parent.parent / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("Resposta real com `llama3.2:3b`") :]
+    example = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
+
+    assert list(example) == list(AskResponse.model_fields)
+    for citation in example["citations"]:
+        assert list(citation) == list(CitationOut.model_fields)
+        document = (SAMPLE_DIR / citation["document_id"]).read_text(encoding="utf-8")
+        assert document[citation["start"] : citation["end"]] == citation["snippet"]
