@@ -11,6 +11,8 @@ dependencies = [
     # FastAPI 0.165 quebra com opentelemetry-api 1.46 (mudança na assinatura de
     # get_logger). Remover esta trava quando houver correção upstream.
     "opentelemetry-api<1.46",
+    "fastembed>=0.5",
+    "numpy>=1.26",
 ]
 
 [dependency-groups]
@@ -29,7 +31,11 @@ packages = ["src/rag_eval"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+pythonpath = ["tests"]
+# Testes marcados como slow (baixam o modelo real) ficam fora do padrão:
+# rode com `uv run pytest -m slow`.
+addopts = "-q -m 'not slow'"
+markers = ["slow: usa o modelo real de embeddings (download de ~220 MB)"]
 
 [tool.ruff]
 line-length = 100
