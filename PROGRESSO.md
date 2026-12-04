@@ -38,7 +38,7 @@
   - para "Em quantos dias posso trocar um livro?", o documento certo vem em 1º, mas o chunk com "30 dias corridos" fica em 2º; a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
   - (PR 4) citação válida não garante suporte: na mesma pergunta, o `llama3.2:3b` respondeu "30 dias corridos" citando `[931:1451]`, trecho que não contém o fato; é preciso medir se o trecho citado sustenta a resposta, não só se o número existe.
 
-### PR 4: geração com citações e endpoint `/ask` (em revisão)
+### PR 4: geração com citações e endpoint `/ask` (mergeado)
 - `src/rag_eval/llm.py`: interface `LLM` (`Protocol` com `model_name` e `generate(prompt) -> str`) e erro `LLMUnavailableError` com mensagem amigável. Implementação padrão `OllamaLLM` (httpx, `POST /api/generate`, sem streaming, temperatura 0) e opcional `OpenAICompatibleLLM` (`/chat/completions`, chave opcional). `llm_from_env()` escolhe pelo ambiente (`LLM_PROVIDER`, `OLLAMA_*`, `OPENAI_*`, `LLM_TIMEOUT_SECONDS`).
 - Modelo padrão: `llama3.2:3b` (~2 GB, português com suporte oficial, licença que permite uso comercial); `qwen2.5:3b` documentado como alternativa. Justificativa no README.
 - `src/rag_eval/generation.py`: prompt em português com as fontes numeradas `[1]..[k]`, que manda usar só as fontes, citar como `[n]` e responder exatamente "Não sei com base nos documentos fornecidos." quando faltar a resposta. `extract_citations` mapeia `[n]` (também `[1, 2]`) para o chunk (documento, `start`, `end`, trecho, score); números sem fonte vão para `invalid_citations`. Resposta "não sei" sai com `unknown=true` e sem citações; índice vazio responde "não sei" sem chamar o LLM.
@@ -50,6 +50,18 @@
 - README: aviso de que o `curl | sh` do Ollama no Linux pede sudo, com a página oficial de download como alternativa.
 - Limitação registrada para o PR 5 medir: em "Em quantos dias posso trocar um livro?", o modelo respondeu certo (30 dias corridos), mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém o fato (ele está em `[0:625]`). `invalid_citations` só confere se o número existe, não se o trecho sustenta a frase.
 
+### PR 5: dataset de avaliação e métricas (em revisão)
+- `data/eval/questions.jsonl`: 15 perguntas em português sobre `data/sample/`. 11 dentro do escopo (3 a 5 por documento), cada uma com `id`, `question`, `expected_document` e `key_fact` (substring que precisa estar no chunk certo e na resposta, ex.: "30 dias corridos", "12h"); 4 fora do escopo (Pix, endereço, livros usados, preço do frete) com `expected_answer: "não sei"`.
+- `src/rag_eval/eval_dataset.py`: leitura do JSONL com validação (campos exatos, textos não vazios, ids únicos, linha do erro na mensagem) e `validate_against_documents`. Teste garante que cada trecho-chave existe, e uma única vez, no documento indicado; a CLI também confere antes de rodar.
+- `src/rag_eval/metrics.py` (funções puras): `first_relevant_rank` (chunk relevante = documento esperado **e** trecho-chave), `recall_at_k`, `mean_reciprocal_rank`, `answer_contains_fact`, `citation_supports_answer` (algum trecho citado contém o trecho-chave; mede a limitação do PR 4) e `rate`. Comparação de texto sem maiúsculas, acentos e espaços repetidos (`normalize_text`, agora público em `generation.py`).
+- `src/rag_eval/evaluate.py`: `uv run python -m rag_eval.evaluate` com `--top-k`, `--chunk-size`, `--overlap`, `--no-llm`, `--output`, `--dataset`, `--docs` e `--index-dir`. Imprime tabela (métricas + linha por pergunta) e salva `reports/eval.json` (configuração, métricas agregadas e, por pergunta, rank, top-k chunks com `has_key_fact`, resposta, citações e resultado de cada métrica). `reports/` no `.gitignore`.
+  - Métricas: recall@1, recall@3 e MRR (sobre o ranking completo, independente do `--top-k`); resposta contém o trecho-chave, citação sustenta a resposta, "não sei" certo (fora do escopo), "não sei" indevido (no escopo) e taxa de citação inválida. A geração usa o mesmo `answer_question` do `/ask`.
+  - O índice é sempre gerado numa pasta temporária com o `--chunk-size`/`--overlap` pedidos; o `.index/` só é lido como cache e nunca é alterado (testado comparando os bytes).
+  - LLM fora do ar, modelo de embeddings indisponível e dataset inconsistente viram mensagem sem traceback (o do LLM sugere `--no-llm`).
+- Testes sem rede (embedder falso, LLM falso e um "LLM oráculo" que responde o trecho-chave citando a fonte que o contém): recall@k e MRR com casos conhecidos, citação que sustenta vs. não sustenta (o caso `[931:1451]` do PR 4), "não sei" certo vs. indevido, `--no-llm`, `--top-k`, `--chunk-size` sem mexer no `.index/`, formato do relatório e erros. Testes reais em `tests/test_eval_integration.py`, marcados `slow` (só recuperação) e `ollama` (ponta a ponta, também com o modelo real de embeddings), fora do CI.
+- README: seção "Avaliação" (o que cada métrica mede e por que importa, como rodar) e tabela de resultados `chunk_size` 800 vs. 500 e `llama3.2:3b` vs. `qwen2.5:3b` **com TODO**: os modelos não rodam no sandbox; os números reais serão preenchidos depois de uma rodada local.
+- Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
+
 ## Roadmap
 
 | PR | Escopo | Status |
@@ -57,17 +69,17 @@
 | 1 | Esqueleto: FastAPI, `/health`, testes, lint, CI | ✅ mergeado |
 | 2 | Ingestão de documentos e chunking (com metadados de origem) | ✅ mergeado |
 | 3 | Embeddings e recuperação com vector store local | ✅ mergeado |
-| 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | 🔍 em revisão |
-| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | ⏭️ próximo |
-| 6 | Avaliação rodando no CI | ⏳ |
+| 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | ✅ mergeado |
+| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | 🔍 em revisão |
+| 6 | Avaliação rodando no CI | ⏭️ próximo |
 | 7 | README final com demo | ⏳ |
 
 Pendente para depois: suporte a PDF na ingestão.
 
 ## Próximo passo
 
-**PR 5: dataset de avaliação e métricas.** Um conjunto de perguntas sobre `data/sample/` com resposta de referência e os trechos/documentos esperados, mais um script que roda a avaliação e gera um relatório. Métricas:
-- **Recuperação:** recall@k (ex.: recall@1 e recall@3) e MRR, por documento e por trecho com o fato-chave.
-- **Resposta:** acerto do fato-chave, taxa de citações válidas (`invalid_citations`), **se o trecho citado contém o fato que sustenta a resposta** (não só se o número existe; ver o caso "30 dias corridos" citando `[931:1451]`) e se perguntas fora dos documentos recebem "não sei" (`unknown`).
-- **Medir as limitações já registradas:** o limite de 128 tokens do modelo de embeddings com `chunk_size=800` (comparar com ~500) e o caso "Em quantos dias posso trocar um livro?", em que o chunk com "30 dias corridos" fica em 2º lugar (recall@1 vs. recall@3). Também comparar `llama3.2:3b` com `qwen2.5:3b` no formato das citações.
-- Tudo rodando sem rede nos testes padrão (embedder e LLM falsos); a avaliação com modelos reais fica marcada e fora do CI até o PR 6.
+**PR 6: avaliação rodando no CI.**
+- Preencher antes a tabela de resultados do README com uma rodada real (`chunk_size` 800 vs. 500, `llama3.2:3b` vs. `qwen2.5:3b`) e decidir o `chunk_size` padrão com base nela.
+- Job no GitHub Actions que roda `python -m rag_eval.evaluate --no-llm` com o modelo real de embeddings (com cache do download do modelo) e **falha se recall@3 ou MRR ficarem abaixo de um limite mínimo**, definido a partir dos números reais com uma folga.
+- Publicar `reports/eval.json` como artefato do job, para ver por pergunta onde errou.
+- A geração (LLM) continua fora do CI: precisa de um Ollama com modelo baixado e é lenta em CPU.

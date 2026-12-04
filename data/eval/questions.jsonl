@@ -1,0 +1,15 @@
+{"id": "horario-domingo", "question": "A que horas a loja abre no domingo?", "expected_document": "horario-e-contato.txt", "key_fact": "12h"}
+{"id": "chat-horario", "question": "Até que horas funciona o atendimento por chat no site?", "expected_document": "horario-e-contato.txt", "key_fact": "22h"}
+{"id": "clube-vagas", "question": "Quantas pessoas podem participar do clube de leitura?", "expected_document": "horario-e-contato.txt", "key_fact": "20 pessoas"}
+{"id": "troca-prazo", "question": "Em quantos dias posso trocar um livro?", "expected_document": "politica-de-trocas.md", "key_fact": "30 dias corridos"}
+{"id": "troca-jogos", "question": "Qual é o prazo para trocar um jogo de tabuleiro?", "expected_document": "politica-de-trocas.md", "key_fact": "15 dias"}
+{"id": "devolucao-site", "question": "Em quantos dias posso devolver uma compra feita pelo site?", "expected_document": "politica-de-trocas.md", "key_fact": "7 dias"}
+{"id": "reembolso-prazo", "question": "Em quanto tempo o reembolso de uma devolução é feito?", "expected_document": "politica-de-trocas.md", "key_fact": "10 dias úteis"}
+{"id": "troca-defeito", "question": "Até quando posso trocar um livro com defeito de impressão?", "expected_document": "politica-de-trocas.md", "key_fact": "90 dias"}
+{"id": "pontos-livros", "question": "Quantos pontos vale cada real gasto em livros?", "expected_document": "programa-de-fidelidade.md", "key_fact": "1 ponto"}
+{"id": "resgate-desconto", "question": "Quantos pontos preciso juntar para ganhar um desconto de 10 reais?", "expected_document": "programa-de-fidelidade.md", "key_fact": "200 pontos"}
+{"id": "pontos-validade", "question": "Quando os pontos do programa de fidelidade expiram?", "expected_document": "programa-de-fidelidade.md", "key_fact": "12 meses"}
+{"id": "fora-pix", "question": "A livraria aceita pagamento com Pix?", "expected_answer": "não sei"}
+{"id": "fora-endereco", "question": "Qual é o endereço da loja física?", "expected_answer": "não sei"}
+{"id": "fora-usados", "question": "A livraria compra livros usados dos clientes?", "expected_answer": "não sei"}
+{"id": "fora-frete", "question": "Quanto custa o frete para entregas no Nordeste?", "expected_answer": "não sei"}
