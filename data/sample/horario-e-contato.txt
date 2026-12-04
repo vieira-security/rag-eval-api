@@ -1,0 +1,11 @@
+Horário de funcionamento e canais de contato da Livraria Ponto Final
+
+A Livraria Ponto Final é uma livraria fictícia, usada apenas como exemplo neste projeto.
+
+A loja física abre de segunda a sábado, das 9h às 21h, e aos domingos e feriados, das 12h às 18h. No dia 25 de dezembro e no dia 1º de janeiro a loja fica fechada.
+
+O atendimento por chat no site funciona todos os dias, das 8h às 22h. Fora desse horário, o cliente pode deixar uma mensagem, que será respondida no próximo dia útil.
+
+Pedidos feitos no site até as 14h de um dia útil são enviados no mesmo dia. O prazo de entrega depende do CEP e é informado antes da finalização da compra.
+
+O clube de leitura se reúne na loja na primeira quinta-feira de cada mês, às 19h. A participação é gratuita, mas as vagas são limitadas a 20 pessoas e a inscrição é feita pelo site.
