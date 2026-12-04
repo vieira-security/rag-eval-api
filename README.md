@@ -40,7 +40,7 @@ Pergunta ──► /ask ──► Recuperação (top-k) ◄───────
 | Geração com citações | O LLM responde usando só os trechos recuperados e cita cada fonte |
 | Avaliação | Dataset de perguntas e respostas de referência, com métricas de recuperação e de resposta |
 
-O LLM será **plugável** e o projeto não exigirá nenhuma chave paga: dá para rodar 100% local com Ollama.
+O LLM é **plugável** e o projeto não exige nenhuma chave paga: dá para rodar 100% local com Ollama.
 
 ## Como rodar localmente
 
@@ -151,6 +151,99 @@ Pontos que a avaliação do PR 5 deve medir antes de mudar qualquer parâmetro:
 - **Limite de 128 tokens do modelo:** o texto além disso é ignorado no embedding. Com `chunk_size=800`, 5 dos 7 chunks de `data/sample/` passam desse limite, então o fim deles não influencia a busca. Um `chunk_size` em torno de 500 caberia melhor.
 - **O documento certo nem sempre vem com o trecho certo em 1º:** para "Em quantos dias posso trocar um livro?", o modelo real acha o documento certo (`politica-de-trocas.md`), mas o chunk com "30 dias corridos" fica em 2º lugar. Por isso a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
 
+## Perguntas com citações (`POST /ask`)
+
+O `/ask` recupera os top-k trechos do índice, pede ao LLM uma resposta baseada **só** neles, com as fontes citadas como `[1]`, `[2]`, e devolve cada citação com o documento e as posições do trecho no texto original.
+
+### 1. Instale o Ollama e baixe o modelo
+
+O LLM padrão roda localmente com o [Ollama](https://ollama.com), sem chave de API:
+
+```bash
+# Linux (macOS e Windows: instalador em https://ollama.com/download)
+curl -fsSL https://ollama.com/install.sh | sh
+```
+
+```bash
+ollama pull llama3.2:3b
+```
+
+O download tem ~2 GB. Se o Ollama não subir sozinho como serviço, rode `ollama serve` em outro terminal. Para usar outro modelo, baixe-o e defina `OLLAMA_MODEL` (ex.: `OLLAMA_MODEL=qwen2.5:3b`).
+
+### 2. Gere o índice e suba a API
+
+```bash
+uv run python -m rag_eval.index data/sample
+```
+
+```bash
+uv run uvicorn rag_eval.main:app --reload
+```
+
+As variáveis de [`.env.example`](.env.example) são lidas do ambiente; para usar um arquivo `.env`, acrescente `--env-file .env` ao comando do uvicorn. A API lê o índice de `.index/` (ou de `RAG_INDEX_DIR`) e recarrega sozinha se você reindexar com ela no ar.
+
+### 3. Pergunte
+
+```bash
+curl -s -X POST http://localhost:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "A que horas a loja abre no domingo?", "top_k": 3}'
+```
+
+Formato da resposta:
+
+```json
+{
+  "answer": "texto da resposta, com citações como [1]",
+  "citations": [
+    {
+      "n": 1,
+      "document_id": "horario-e-contato.txt",
+      "start": 0,
+      "end": 648,
+      "snippet": "texto do trecho: documento[start:end]",
+      "score": 0.69,
+      "chunk_id": "cbff77828e29b4b3"
+    }
+  ],
+  "invalid_citations": [],
+  "unknown": false,
+  "model": "llama3.2:3b",
+  "top_k": 3
+}
+```
+
+<!-- TODO: substituir pela saída real com o Ollama (não foi possível rodar o Ollama nem baixar o modelo de embeddings no ambiente onde este PR foi feito). -->
+**TODO:** colar aqui a saída real desse `curl` com `llama3.2:3b` e os documentos de `data/sample/`.
+
+- `citations`: só as fontes que o modelo de fato citou, na ordem da primeira citação. `snippet` é o trecho completo, então `documento[start:end] == snippet`.
+- `invalid_citations`: números citados que não correspondem a nenhuma fonte (ex.: `[5]` com `top_k=3`). Saem de `citations` e ficam listados aqui; o texto de `answer` não é alterado.
+- `unknown`: `true` quando o modelo respondeu que os documentos não têm a resposta ("Não sei com base nos documentos fornecidos."). Nesse caso `citations` vem vazio.
+- `top_k`: opcional, de 1 a 20 (padrão 3).
+
+Erros:
+
+| Situação | Status | `detail` |
+|---|---|---|
+| Índice não gerado | 503 | `Índice não encontrado em .index. Gere o índice antes com: uv run python -m rag_eval.index data/sample` |
+| Ollama fora do ar | 503 | `LLM indisponível: Não foi possível conectar ao Ollama em http://localhost:11434. Verifique se ele está rodando (ollama serve).` |
+| Modelo não baixado | 503 | `LLM indisponível: O modelo 'llama3.2:3b' não está disponível no Ollama. Baixe-o com: ollama pull llama3.2:3b` |
+| Pergunta vazia ou `top_k` fora de 1–20 | 422 | validação do FastAPI |
+
+### Outro LLM (opcional)
+
+Qualquer servidor compatível com a API de chat da OpenAI (vLLM, LM Studio, llama.cpp server ou a própria OpenAI) funciona com `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` e `OPENAI_MODEL`. `OPENAI_API_KEY` é opcional. Veja [`.env.example`](.env.example).
+
+### Decisões
+
+- **Interface `LLM`** (`Protocol` com `model_name` e `generate(prompt) -> str`): a geração não depende do Ollama. Os testes usam um LLM falso e determinístico, e a API troca LLM e retriever por injeção de dependência do FastAPI (`Depends(get_llm)`, `Depends(get_retriever)`).
+- **Modelo padrão: `llama3.2:3b`**: é pequeno (~2 GB, roda em CPU com 8 GB de RAM), o português está entre os 8 idiomas com suporte oficial da Meta, tem contexto longo (128k tokens, sobra para os top-k trechos) e a licença permite uso comercial. A alternativa mais forte é `qwen2.5:3b`, que tem suporte a português e costuma seguir melhor formatos pedidos no prompt (como as citações), mas a versão 3B tem licença só para pesquisa; basta `OLLAMA_MODEL=qwen2.5:3b` para trocar. A comparação de verdade entre os dois fica para a avaliação do PR 5.
+- **Temperatura 0**: respostas o mais estáveis possível, o que ajuda a avaliar e a reproduzir.
+- **Prompt em português com fontes numeradas** e regra explícita de "não sei": o modelo deve responder exatamente "Não sei com base nos documentos fornecidos." quando as fontes não têm a resposta. A detecção aceita variações ("não sei", "nao sei", com aspas).
+- **Citações inválidas são sinalizadas, não escondidas**: saem de `citations`, mas o texto da resposta fica como o modelo gerou e os números aparecem em `invalid_citations`. Isso é sinal de alucinação que o PR 5 pode medir.
+- **503 para índice ausente e LLM fora do ar**: o problema é de um serviço de que a API depende, não do pedido; a mensagem diz como resolver e não vaza traceback.
+- **Índice vazio**: responde "não sei" sem chamar o LLM.
+
 ## Testes e lint
 
 ```bash
@@ -159,12 +252,18 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request. Os testes padrão usam um embedder falso e **não baixam modelo nenhum**, então o CI continua rápido.
+O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request. Os testes padrão usam um embedder falso e um LLM falso (o cliente do Ollama é testado com um transporte HTTP falso): **sem rede, sem Ollama e sem baixar modelo**, então o CI continua rápido.
 
 Há também testes de integração com o modelo real, marcados com `@pytest.mark.slow` e fora da execução padrão. Para rodá-los (baixa o modelo na primeira vez):
 
 ```bash
 uv run pytest -m slow
+```
+
+E testes com um Ollama de verdade, marcados com `@pytest.mark.ollama` (precisam do Ollama rodando e do modelo baixado):
+
+```bash
+uv run pytest -m ollama
 ```
 
 ## Configuração
@@ -179,12 +278,14 @@ Nenhuma chave ou segredo fica no código. As variáveis de ambiente estão docum
 
 ```
 src/rag_eval/        # pacote da aplicação
-  main.py            #   API FastAPI
+  main.py            #   API FastAPI (/health e /ask)
   ingest.py          #   carregamento de documentos (.md, .txt)
   chunking.py        #   divisão em chunks com posições no texto original
   embeddings.py      #   interface Embedder e implementação com fastembed
   vector_store.py    #   vector store em memória (numpy), salvo em .npz + .json
   retrieval.py       #   indexação com cache e busca top-k com metadados de citação
+  llm.py             #   interface LLM, cliente Ollama e cliente compatível com OpenAI
+  generation.py      #   prompt com fontes numeradas, geração e extração de citações
   index.py           #   CLI: python -m rag_eval.index
   search.py          #   CLI: python -m rag_eval.search
 data/sample/         # documentos de exemplo (fictícios)

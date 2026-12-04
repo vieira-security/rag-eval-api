@@ -41,3 +41,21 @@ class FakeEmbedder:
 @pytest.fixture
 def fake_embedder() -> FakeEmbedder:
     return FakeEmbedder()
+
+
+class FakeLLM:
+    """LLM determinístico e sem rede: devolve sempre `reply` e guarda os prompts."""
+
+    def __init__(self, reply: str = "Resposta de teste [1].", model_name: str = "fake-llm") -> None:
+        self.reply = reply
+        self.model_name = model_name
+        self.prompts: list[str] = []
+
+    def generate(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.reply
+
+
+@pytest.fixture
+def fake_llm() -> FakeLLM:
+    return FakeLLM()

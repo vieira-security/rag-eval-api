@@ -13,12 +13,12 @@ dependencies = [
     "opentelemetry-api<1.46",
     "fastembed>=0.5",
     "numpy>=1.26",
+    "httpx>=0.27",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
-    "httpx>=0.27",
     "ruff>=0.6",
 ]
 
@@ -32,10 +32,13 @@ packages = ["src/rag_eval"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-# Testes marcados como slow (baixam o modelo real) ficam fora do padrão:
-# rode com `uv run pytest -m slow`.
-addopts = "-q -m 'not slow'"
-markers = ["slow: usa o modelo real de embeddings (download de ~220 MB)"]
+# Testes de integração ficam fora do padrão (e do CI):
+# `uv run pytest -m slow` (modelo real de embeddings) e `uv run pytest -m ollama`.
+addopts = "-q -m 'not slow and not ollama'"
+markers = [
+    "slow: usa o modelo real de embeddings (download de ~220 MB)",
+    "ollama: chama um Ollama local de verdade (precisa do modelo baixado)",
+]
 
 [tool.ruff]
 line-length = 100

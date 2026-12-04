@@ -23,7 +23,7 @@
 - Só biblioteca padrão; nenhuma dependência nova.
 - README: `uv sync --locked`, verificação com `curl`, comando de ingestão e aviso de que PDF fica para depois.
 
-### PR 3: embeddings e recuperação com vector store local (em revisão)
+### PR 3: embeddings e recuperação com vector store local (mergeado)
 - `src/rag_eval/embeddings.py`: interface `Embedder` (`Protocol` com `model_name` e `embed(textos) -> matriz float32`) e `FastEmbedEmbedder`, local, sem torch e sem chave de API, com o modelo `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (multilíngue com português, 384 dimensões, ~220 MB). Carregamento preguiçoso: importar o pacote não carrega o ONNX Runtime.
 - `src/rag_eval/vector_store.py`: `VectorStore` em memória com numpy. Vetores normalizados, similaridade de cosseno por produto escalar, busca exata top-k com desempate estável. Salva/carrega em `.index/vectors.npz` + `.index/chunks.json` (modelo, versão do formato e metadados dos chunks). `.index/` está no `.gitignore`.
 - `src/rag_eval/retrieval.py`: `build_index` com **cache por id de chunk** (só chunks novos ou alterados passam pelo modelo; cache descartado se o modelo mudar) e `Retriever.search(pergunta, k)`, que devolve `SearchResult(chunk_id, document_id, start, end, score, text)`, pronto para citação.
@@ -37,15 +37,25 @@
   - o modelo lê no máximo 128 tokens, e 5 dos 7 chunks de exemplo passam disso (com `chunk_size=800`); um `chunk_size` em torno de 500 caberia melhor;
   - para "Em quantos dias posso trocar um livro?", o documento certo vem em 1º, mas o chunk com "30 dias corridos" fica em 2º; a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
 
+### PR 4: geração com citações e endpoint `/ask` (em revisão)
+- `src/rag_eval/llm.py`: interface `LLM` (`Protocol` com `model_name` e `generate(prompt) -> str`) e erro `LLMUnavailableError` com mensagem amigável. Implementação padrão `OllamaLLM` (httpx, `POST /api/generate`, sem streaming, temperatura 0) e opcional `OpenAICompatibleLLM` (`/chat/completions`, chave opcional). `llm_from_env()` escolhe pelo ambiente (`LLM_PROVIDER`, `OLLAMA_*`, `OPENAI_*`, `LLM_TIMEOUT_SECONDS`).
+- Modelo padrão: `llama3.2:3b` (~2 GB, português com suporte oficial, licença que permite uso comercial); `qwen2.5:3b` documentado como alternativa. Justificativa no README.
+- `src/rag_eval/generation.py`: prompt em português com as fontes numeradas `[1]..[k]`, que manda usar só as fontes, citar como `[n]` e responder exatamente "Não sei com base nos documentos fornecidos." quando faltar a resposta. `extract_citations` mapeia `[n]` (também `[1, 2]`) para o chunk (documento, `start`, `end`, trecho, score); números sem fonte vão para `invalid_citations`. Resposta "não sei" sai com `unknown=true` e sem citações; índice vazio responde "não sei" sem chamar o LLM.
+- `POST /ask` (`{question, top_k?}` → `{answer, citations[{n, document_id, start, end, snippet, score, chunk_id}], invalid_citations, unknown, model, top_k}`). Índice ausente e LLM fora do ar viram 503 com mensagem que diz como resolver, sem traceback. LLM e retriever entram por `Depends` e são trocados nos testes com `app.dependency_overrides`. O índice é recarregado se for regerado com a API no ar.
+- Testes sem rede: LLM falso e embedder falso (prompt numerado, extração, citação inválida, "não sei", índice vazio, `/ask` feliz, índice ausente, LLM fora do ar, validação) e cliente Ollama/OpenAI com `httpx.MockTransport` (payload, offline, timeout, modelo ausente, respostas inválidas). Teste real com Ollama marcado `@pytest.mark.ollama`, fora do CI (`uv run pytest -m ollama`).
+- `httpx` passou de dependência de desenvolvimento para dependência da aplicação. `.env.example` com placeholders. Nenhum segredo no código.
+- Pendente: a saída real do `curl` no README está como TODO (não havia Ollama nem acesso ao download do modelo no ambiente deste PR).
+- Ainda não tratado: falha ao baixar/carregar o modelo de embeddings durante o `/ask` vira 500 genérico (sem traceback para o cliente).
+
 ## Roadmap
 
 | PR | Escopo | Status |
 |---|---|---|
 | 1 | Esqueleto: FastAPI, `/health`, testes, lint, CI | ✅ mergeado |
 | 2 | Ingestão de documentos e chunking (com metadados de origem) | ✅ mergeado |
-| 3 | Embeddings e recuperação com vector store local | 🔍 em revisão |
-| 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | ⏭️ próximo |
-| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | ⏳ |
+| 3 | Embeddings e recuperação com vector store local | ✅ mergeado |
+| 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | 🔍 em revisão |
+| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | ⏭️ próximo |
 | 6 | Avaliação rodando no CI | ⏳ |
 | 7 | README final com demo | ⏳ |
 
@@ -53,4 +63,8 @@ Pendente para depois: suporte a PDF na ingestão.
 
 ## Próximo passo
 
-**PR 4: geração com citações e endpoint `/ask`.** Uma interface de LLM plugável com implementação padrão via **Ollama** (local, sem chave paga obrigatória). O `/ask` recebe a pergunta, usa o `Retriever` do PR 3 para buscar os top-k trechos, monta o prompt pedindo que o modelo responda só com base neles e devolve a resposta com as citações (documento e posições `start`/`end` de cada trecho usado). Testes com um LLM falso, sem depender do Ollama no CI.
+**PR 5: dataset de avaliação e métricas.** Um conjunto de perguntas sobre `data/sample/` com resposta de referência e os trechos/documentos esperados, mais um script que roda a avaliação e gera um relatório. Métricas:
+- **Recuperação:** recall@k (ex.: recall@1 e recall@3) e MRR, por documento e por trecho com o fato-chave.
+- **Resposta:** acerto do fato-chave, taxa de citações válidas (`invalid_citations`), se as citações apontam para os trechos esperados e se perguntas fora dos documentos recebem "não sei" (`unknown`).
+- **Medir as limitações já registradas:** o limite de 128 tokens do modelo de embeddings com `chunk_size=800` (comparar com ~500) e o caso "Em quantos dias posso trocar um livro?", em que o chunk com "30 dias corridos" fica em 2º lugar (recall@1 vs. recall@3). Também comparar `llama3.2:3b` com `qwen2.5:3b` no formato das citações.
+- Tudo rodando sem rede nos testes padrão (embedder e LLM falsos); a avaliação com modelos reais fica marcada e fora do CI até o PR 6.
