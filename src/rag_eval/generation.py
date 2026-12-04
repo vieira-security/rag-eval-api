@@ -114,14 +114,15 @@ def extract_citations(
     return citations, invalid
 
 
-def _normalize(text: str) -> str:
+def normalize_text(text: str) -> str:
+    """Minúsculas, sem acentos e com espaços colapsados (para comparar textos)."""
     without_accents = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return " ".join(without_accents.lower().split())
 
 
 def is_unknown_answer(answer: str) -> bool:
     """O modelo disse que não sabe? (começa com "não sei", sem ligar para acentos)."""
-    return _normalize(answer).strip(" \"'").startswith("nao sei")
+    return normalize_text(answer).strip(" \"'").startswith("nao sei")
 
 
 def answer_question(

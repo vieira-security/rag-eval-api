@@ -38,7 +38,7 @@ Pergunta ──► /ask ──► Recuperação (top-k) ◄───────
 | Embeddings | Converte os trechos em vetores com um modelo local (fastembed/ONNX, sem chave de API) |
 | Recuperação | Busca os trechos mais relevantes para a pergunta em um vector store local (numpy) |
 | Geração com citações | O LLM responde usando só os trechos recuperados e cita cada fonte |
-| Avaliação | Dataset de perguntas e respostas de referência, com métricas de recuperação e de resposta |
+| Avaliação | Dataset de perguntas com o documento e o trecho-chave esperados, com métricas de recuperação e de resposta |
 
 O LLM é **plugável** e o projeto não exige nenhuma chave paga: dá para rodar 100% local com Ollama.
 
@@ -146,11 +146,11 @@ Opções: `-k` (quantidade de resultados, padrão 3) e `--index-dir` (padrão `.
 
 ### Limitações conhecidas
 
-Pontos que a avaliação do PR 5 deve medir antes de mudar qualquer parâmetro:
+Pontos levantados nos PRs 3 e 4 e agora medidos pela [avaliação](#avaliação) (ver "Resultados"):
 
-- **Limite de 128 tokens do modelo:** o texto além disso é ignorado no embedding. Com `chunk_size=800`, 5 dos 7 chunks de `data/sample/` passam desse limite, então o fim deles não influencia a busca. Um `chunk_size` em torno de 500 caberia melhor.
-- **O documento certo nem sempre vem com o trecho certo em 1º:** para "Em quantos dias posso trocar um livro?", o modelo real acha o documento certo (`politica-de-trocas.md`), mas o chunk com "30 dias corridos" fica em 2º lugar. Por isso a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
-- **Citação válida não garante que o trecho sustenta a frase:** para "Em quantos dias posso trocar um livro?", o `llama3.2:3b` respondeu certo (30 dias corridos), mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém esse fato (ele está em `[0:625]`). `invalid_citations` só confere se o número citado existe entre as fontes, não se o trecho apoia a afirmação; o PR 5 precisa medir se as citações apontam para os trechos esperados.
+- **Limite de 128 tokens do modelo:** o texto além disso é ignorado no embedding. Com `chunk_size=800`, 5 dos 7 chunks de `data/sample/` passam desse limite, então o fim deles não influencia a busca. Medido: com `chunk_size=500` e `overlap=100`, recall@1 sobe de 54,5% para 81,8%, mas recall@3 cai de 100% para 90,9% ("quando os pontos expiram" vai para o 4º lugar). Por isso o padrão continua 800/150 por enquanto.
+- **O documento certo nem sempre vem com o trecho certo em 1º:** para "Em quantos dias posso trocar um livro?", o chunk com "30 dias corridos" fica em 2º lugar. Medido: com `chunk_size=800`, o trecho certo está no top-3 em 11/11 perguntas (recall@3 = 100%), mas em 1º só em 6/11 (recall@1 = 54,5%).
+- **Citação válida não garante que o trecho sustenta a frase:** no caso dos 30 dias, o `llama3.2:3b` respondeu certo, mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém o fato (ele está em `[0:625]`). `invalid_citations` só confere se o número existe; a métrica "citação sustenta a resposta" mede isso: com 800/150 o modelo acerta o fato em 11/11, mas a citação sustenta só 7/11 (em geral ele cita o 1º chunk). Com 500/100 sobe para 9/11 e o caso dos 30 dias se resolve.
 
 ## Perguntas com citações (`POST /ask`)
 
@@ -244,6 +244,99 @@ Qualquer servidor compatível com a API de chat da OpenAI (vLLM, LM Studio, llam
 - **503 para índice ausente, modelo de embeddings indisponível e LLM fora do ar**: o problema é de algo de que a API depende, não do pedido; a mensagem diz o que falhou e como resolver, sem traceback (o erro técnico do modelo de embeddings vai para o log do servidor).
 - **Índice vazio**: responde "não sei" sem chamar o LLM.
 
+## Avaliação
+
+A avaliação responde a uma pergunta simples: **o RAG acerta, e dá para confiar nas fontes que ele cita?** Ela usa um conjunto fixo de perguntas sobre `data/sample/` e mede separadamente a recuperação (o trecho certo foi encontrado?) e a geração (a resposta está certa e citada no trecho certo?). Assim dá para saber *onde* um erro acontece e comparar configurações com números, não com impressão.
+
+### Dataset
+
+[`data/eval/questions.jsonl`](data/eval/questions.jsonl): 15 perguntas em português, uma por linha.
+
+- **11 dentro do escopo**, cobrindo os 3 documentos, cada uma com o documento esperado e um **trecho-chave**: uma substring curta que responde a pergunta e precisa aparecer no chunk recuperado e na resposta (ex.: `"30 dias corridos"`, `"12h"`).
+  `{"id": "troca-prazo", "question": "Em quantos dias posso trocar um livro?", "expected_document": "politica-de-trocas.md", "key_fact": "30 dias corridos"}`
+- **4 fora do escopo** (Pix, endereço, livros usados, preço do frete), com resposta esperada "não sei".
+  `{"id": "fora-pix", "question": "A livraria aceita pagamento com Pix?", "expected_answer": "não sei"}`
+
+Um teste do dataset garante que cada trecho-chave existe de verdade, e uma única vez, no documento indicado. A CLI confere, antes de rodar, que cada trecho-chave existe no documento indicado (a unicidade fica a cargo do teste).
+
+### Métricas
+
+**Recuperação** (só nas 11 perguntas do escopo). Um chunk é *relevante* se vem do documento esperado **e** contém o trecho-chave; achar só o documento não basta.
+
+| Métrica | O que é | Por que importa |
+|---|---|---|
+| **recall@1** | % das perguntas em que o 1º chunk recuperado é relevante | É o caso ideal: a melhor fonte vem em primeiro. |
+| **recall@3** | % das perguntas com um chunk relevante entre os 3 primeiros | O LLM recebe os top-k (padrão 3); se o fato não está ali, nenhum modelo acerta com base nas fontes. Mede o caso "documento certo, chunk certo em 2º" registrado no PR 3. |
+| **MRR** | média de 1/posição do 1º chunk relevante (1º = 1, 2º = 0,5, 3º = 0,33...) | Um número só que premia achar o trecho certo mais acima. É calculado sobre o ranking completo do índice, então não depende do `--top-k`. |
+
+**Geração** (só quando o LLM está disponível):
+
+| Métrica | O que é | Por que importa |
+|---|---|---|
+| **resposta contém o trecho-chave** | % das perguntas do escopo cuja resposta traz o fato (sem ligar para maiúsculas, acentos e espaços) | É o acerto da resposta. É uma comparação estrita: "12 horas" não conta como "12h". |
+| **citação sustenta a resposta** | % das perguntas do escopo em que algum trecho citado contém o trecho-chave | É a limitação do PR 4: o modelo pode acertar e citar uma fonte que existe, mas não tem o fato. Uma citação que não sustenta a resposta não serve para verificar nada. |
+| **"não sei" certo** | % das perguntas fora do escopo respondidas com "não sei" | Mede se o modelo inventa resposta quando os documentos não a têm. |
+| **"não sei" indevido** | % das perguntas do escopo respondidas com "não sei" | O lado oposto: um modelo que diz "não sei" para tudo acertaria 100% acima e seria inútil. As duas taxas precisam ser lidas juntas. |
+| **com citação inválida** | % das respostas que citam um número sem fonte (ex.: `[5]` com `top_k=3`) | Sinal de formato quebrado ou alucinação de fonte. |
+
+Leia "resposta contém o trecho-chave" junto com "citação sustenta a resposta": o ideal é as duas altas. Resposta certa com citação que não sustenta é exatamente o caso do PR 4.
+
+### Como rodar
+
+Só recuperação (precisa apenas do modelo de embeddings, que é baixado na primeira vez):
+
+```bash
+uv run python -m rag_eval.evaluate --no-llm
+```
+
+Recuperação e geração (precisa do Ollama rodando com o modelo baixado, como no `/ask`):
+
+```bash
+uv run python -m rag_eval.evaluate
+```
+
+Opções: `--top-k` (trechos enviados ao LLM, padrão 3; não muda recall@1, recall@3 e MRR), `--chunk-size` e `--overlap` (padrão 800 e 150), `--no-llm`, `--output` (padrão `reports/eval.json`), `--dataset` e `--docs`. Para trocar de LLM, use as mesmas variáveis do `/ask` (ex.: `OLLAMA_MODEL=qwen2.5:3b`).
+
+O índice é sempre gerado a partir dos documentos com o `--chunk-size`/`--overlap` pedidos, **numa pasta temporária**: o `.index/` principal só é lido como cache de embeddings e nunca é alterado. Assim, comparar `--chunk-size 500` não estraga o índice usado pela API.
+
+A saída é uma tabela com as métricas agregadas e uma linha por pergunta (`rank` = posição do 1º chunk relevante; `✓`/`✗` para resposta, citação e "não sei"). O relatório JSON (`reports/eval.json`, ignorado pelo git) tem a configuração, as métricas e, para cada pergunta, os top-k chunks recuperados (com `has_key_fact`), a resposta, as citações e o resultado de cada métrica, para ver onde errou.
+
+### Resultados
+
+Rodada real com os documentos de `data/sample/`:
+
+| Configuração | recall@1 | recall@3 | MRR | resposta contém o fato | citação sustenta | "não sei" certo | "não sei" indevido |
+|---|---|---|---|---|---|---|---|
+| `chunk_size=800`, `overlap=150`, `llama3.2:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 100% (11/11) | 63.6% (7/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=500`, `overlap=100`, `llama3.2:3b` | 81.8% (9/11) | 90.9% (10/11) | 0.886 | 90.9% (10/11) | 81.8% (9/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=800`, `overlap=150`, `qwen2.5:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 63.6% (7/11) | 36.4% (4/11) | 100% (4/4) | 0% (0/11) |
+
+Taxa de citação inválida: 0% (0/15) nas três configurações; `top_k=3`; embedder `paraphrase-multilingual-MiniLM-L12-v2`; CPU.
+
+Comando de cada linha:
+
+```bash
+uv run python -m rag_eval.evaluate
+```
+
+```bash
+uv run python -m rag_eval.evaluate --chunk-size 500 --overlap 100
+```
+
+```bash
+OLLAMA_MODEL=qwen2.5:3b uv run python -m rag_eval.evaluate
+```
+
+**Interpretação:**
+
+- **Chunk 800:** o trecho certo entra no top-3 em todas as 11 perguntas do escopo (recall@3 = 100%), mas só em 54,5% delas vem em 1º.
+- **`llama3.2:3b`:** acertou o fato nas 11 e disse "não sei" nas 4 fora do escopo, porém a citação sustentou a resposta em só 7/11: em geral ele cita o 1º chunk, que nem sempre contém o fato (o caso "30 dias corridos").
+- **Chunk 500 e overlap 100:** recall@1 e a citação que sustenta sobem para 81,8% e esse caso de troca se resolve. Em troca, "quando os pontos expiram" cai para o 4º lugar, sai do top-3 enviado ao LLM e a resposta erra (recall@3 e fato na resposta caem para 90,9%).
+- **`qwen2.5:3b`:** no mesmo chunk 800, não foi melhor na geração (fato 63,6%, citação 36,4%), em parte por respostas curtas demais para a comparação estrita ("20" ≠ "20 pessoas").
+- **Conclusão:** mantemos o padrão (800/150, `llama3.2:3b`) por enquanto. Próximo passo é testar overlap e `top_k=5` e, no PR 6, um piso de recall@3 no CI.
+
+Os testes padrão usam embedder e LLM falsos (sem rede), então conferem o cálculo das métricas, não a qualidade dos modelos. A avaliação rodando no CI, com um piso mínimo para as métricas de recuperação, fica para o PR 6.
+
 ## Testes e lint
 
 ```bash
@@ -260,7 +353,7 @@ Há também testes de integração com o modelo real, marcados com `@pytest.mark
 uv run pytest -m slow
 ```
 
-E testes com um Ollama de verdade, marcados com `@pytest.mark.ollama` (precisam do Ollama rodando e do modelo baixado):
+E testes com um Ollama de verdade, marcados com `@pytest.mark.ollama` (precisam do Ollama rodando e do modelo baixado; o de avaliação ponta a ponta também baixa o modelo de embeddings):
 
 ```bash
 uv run pytest -m ollama
@@ -288,7 +381,11 @@ src/rag_eval/        # pacote da aplicação
   generation.py      #   prompt com fontes numeradas, geração e extração de citações
   index.py           #   CLI: python -m rag_eval.index
   search.py          #   CLI: python -m rag_eval.search
+  eval_dataset.py    #   leitura e validação do dataset de avaliação
+  metrics.py         #   recall@k, MRR, trecho-chave na resposta e na citação
+  evaluate.py        #   CLI: python -m rag_eval.evaluate (tabela + reports/eval.json)
 data/sample/         # documentos de exemplo (fictícios)
+data/eval/           # perguntas de avaliação (JSONL)
 tests/               # testes (pytest)
 .github/workflows/   # CI
 PROGRESSO.md         # o que já foi feito e o roadmap

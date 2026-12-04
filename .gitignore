@@ -224,3 +224,6 @@ __marimo__/
 
 # Índice vetorial local gerado por `python -m rag_eval.index`
 .index/
+
+# Relatórios gerados por `python -m rag_eval.evaluate`
+reports/
