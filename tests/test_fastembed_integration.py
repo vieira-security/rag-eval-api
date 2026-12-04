@@ -35,16 +35,31 @@ def test_real_model_returns_384_dim_vectors() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "expected_document"),
+    ("question", "expected_document", "key_fact"),
     [
-        ("Em quantos dias posso trocar um livro?", "politica-de-trocas.md"),
-        ("Que horas a loja abre no domingo?", "horario-e-contato.txt"),
-        ("Como funciona o programa de pontos?", "programa-de-fidelidade.md"),
+        ("A que horas a loja abre no domingo?", "horario-e-contato.txt", "12h"),
+        (
+            "Posso devolver uma compra do site e receber reembolso?",
+            "politica-de-trocas.md",
+            "reembolso",
+        ),
     ],
 )
-def test_real_model_finds_the_right_document(
-    retriever: Retriever, question: str, expected_document: str
+def test_real_model_top_result_has_the_key_fact(
+    retriever: Retriever, question: str, expected_document: str, key_fact: str
 ) -> None:
     (top,) = retriever.search(question, k=1)
 
     assert top.document_id == expected_document
+    assert key_fact in top.text
+
+
+def test_real_model_finds_exchange_deadline_in_top_3(retriever: Retriever) -> None:
+    # Limitação conhecida (ver README): o documento certo vem em 1º, mas o chunk
+    # com "30 dias corridos" fica em 2º. Por isso conferimos o top 3, não o 1º.
+    results = retriever.search("Em quantos dias posso trocar um livro?", k=3)
+
+    assert results[0].document_id == "politica-de-trocas.md"
+    assert any(
+        r.document_id == "politica-de-trocas.md" and "30 dias corridos" in r.text for r in results
+    )

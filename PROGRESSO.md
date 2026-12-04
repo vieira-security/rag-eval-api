@@ -31,7 +31,11 @@
 - Testes com um embedder falso e determinístico (bag of words com hashing), sem baixar modelo: ordenação por similaridade, top-k, salvar/carregar dá o mesmo resultado, cache, índice vazio, metadados de citação e CLIs. Testes com o modelo real marcados com `@pytest.mark.slow` e fora do CI (`uv run pytest -m slow`).
 - Correções do PR 2: o teste da CLI de ingestão confere a saída exata documentada no README, e um arquivo fora de UTF-8 gera `DocumentEncodingError` com mensagem amigável na CLI.
 - Dependências novas: `fastembed` e `numpy`. Nenhum segredo no código.
-- Pendente: o exemplo de saída real do `rag_eval.search` no README (o modelo não pôde ser baixado no ambiente em que o PR foi escrito; o formato está documentado) e rodar `uv run pytest -m slow` com o modelo real.
+- Validado com o modelo real fora do sandbox: `index` calcula 7 embeddings e, na 2ª rodada, reaproveita os 7 do cache; `uv run pytest -m slow` passa. A saída real do `rag_eval.search` ("A que horas a loja abre no domingo?") está colada no README.
+- Testes `slow` conferem, além do documento, o fato-chave no texto do 1º resultado ("12h" para o horário de domingo, "reembolso" para devolução), e que o chunk com "30 dias corridos" aparece no top 3.
+- Limitações registradas no README, para o PR 5 medir:
+  - o modelo lê no máximo 128 tokens, e 5 dos 7 chunks de exemplo passam disso (com `chunk_size=800`); um `chunk_size` em torno de 500 caberia melhor;
+  - para "Em quantos dias posso trocar um livro?", o documento certo vem em 1º, mas o chunk com "30 dias corridos" fica em 2º; a métrica de recuperação precisa olhar o top-k (ex.: recall@3), não só o 1º resultado.
 
 ## Roadmap
 
