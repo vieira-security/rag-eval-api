@@ -33,7 +33,7 @@ Pergunta ──► /ask ──► Recuperação (top-k) ◄───────
 
 | Etapa | O que faz |
 |---|---|
-| Ingestão | Lê os documentos (ex.: `.md`, `.txt`, `.pdf`) e extrai o texto com metadados |
+| Ingestão | Lê os documentos `.md` e `.txt` (PDF fica para depois) e extrai o texto com metadados |
 | Chunking | Divide o texto em trechos com sobreposição, guardando a origem de cada um |
 | Embeddings | Converte os trechos em vetores com um modelo local |
 | Recuperação | Busca os trechos mais relevantes para a pergunta em um vector store local |
@@ -49,11 +49,17 @@ Pré-requisitos: Python 3.11+ e [uv](https://docs.astral.sh/uv/), o gerenciador 
 ```bash
 git clone https://github.com/vieira-security/rag-eval-api.git
 cd rag-eval-api
-uv sync
+uv sync --locked
 uv run uvicorn rag_eval.main:app --reload
 ```
 
-Depois acesse <http://localhost:8000/health>, que deve retornar `{"status": "ok"}`, ou a documentação interativa em <http://localhost:8000/docs>.
+Em outro terminal, verifique se a API está no ar:
+
+```bash
+curl http://localhost:8000/health
+```
+
+A resposta esperada é `{"status":"ok"}`. A documentação interativa fica em <http://localhost:8000/docs>.
 
 <details>
 <summary>Sem uv (pip)</summary>
@@ -64,6 +70,29 @@ pip install -e . pytest httpx ruff
 uvicorn rag_eval.main:app --reload
 ```
 </details>
+
+## Ingestão e chunking
+
+Carrega os documentos de uma pasta, divide em chunks e mostra um resumo:
+
+```bash
+uv run python -m rag_eval.ingest data/sample
+```
+
+Saída esperada:
+
+```
+  horario-e-contato.txt: 832 caracteres, 2 chunks
+  politica-de-trocas.md: 1452 caracteres, 3 chunks
+  programa-de-fidelidade.md: 1108 caracteres, 2 chunks
+3 documentos, 7 chunks (chunk_size=800, overlap=150)
+```
+
+O tamanho do chunk e a sobreposição (em caracteres) podem ser ajustados com `--chunk-size` e `--overlap`.
+
+- Formatos suportados por enquanto: **apenas `.md` e `.txt`**. Outros arquivos da pasta são ignorados. Suporte a PDF fica para um PR futuro.
+- Cada chunk guarda o documento de origem e as posições inicial e final no texto original, que serão usadas nas citações.
+- Os documentos em [`data/sample/`](data/sample/) são de uma livraria fictícia e servirão de base para a avaliação.
 
 ## Testes e lint
 
@@ -86,7 +115,11 @@ Nenhuma chave ou segredo fica no código. As variáveis de ambiente estão docum
 ## Estrutura
 
 ```
-src/rag_eval/        # pacote da aplicação (FastAPI)
+src/rag_eval/        # pacote da aplicação
+  main.py            #   API FastAPI
+  ingest.py          #   carregamento de documentos (.md, .txt)
+  chunking.py        #   divisão em chunks com posições no texto original
+data/sample/         # documentos de exemplo (fictícios)
 tests/               # testes (pytest)
 .github/workflows/   # CI
 PROGRESSO.md         # o que já foi feito e o roadmap
