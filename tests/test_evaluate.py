@@ -9,7 +9,7 @@ from rag_eval import evaluate, index
 from rag_eval.eval_dataset import EvalItem, load_dataset
 from rag_eval.generation import UNKNOWN_ANSWER
 from rag_eval.llm import LLMUnavailableError
-from rag_eval.metrics import recall_at_k
+from rag_eval.metrics import mean_reciprocal_rank, recall_at_k
 from rag_eval.retrieval import Retriever
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -293,3 +293,92 @@ def test_embedding_failure_is_a_friendly_message(tmp_path: Path, capsys) -> None
     err = capsys.readouterr().err
     assert "modelo de embeddings indisponível ('fake-bow'): sem rede" in err
     assert "Traceback" not in err
+
+
+# --- Piso mínimo (portão de qualidade usado no CI) ---------------------------
+
+
+def _report(ranks: list[int | None]) -> dict:
+    questions = [
+        {"id": f"q{i}", "out_of_scope": False, "retrieval": {"rank": rank}}
+        for i, rank in enumerate(ranks)
+    ]
+    questions.append({"id": "fora", "out_of_scope": True, "retrieval": {"rank": None}})
+    return {
+        "retrieval": {
+            "questions": len(ranks),
+            "recall@3": recall_at_k(ranks, 3),
+            "mrr": mean_reciprocal_rank(ranks),
+        },
+        "questions": questions,
+    }
+
+
+def test_check_floors_passes_above_and_at_the_floor() -> None:
+    report = _report([1, 2, 3, 1])  # recall@3 = 1.0, MRR = (1 + 0.5 + 1/3 + 1) / 4 ≈ 0.708
+
+    assert evaluate.check_floors(report, min_recall_at_3=0.9, min_mrr=0.6) == []
+    assert evaluate.check_floors(report, min_recall_at_3=1.0) == []  # piso inclusivo
+    assert evaluate.check_floors(report) == []  # sem piso, nada a conferir
+
+
+def test_check_floors_reports_each_metric_below_the_floor() -> None:
+    report = _report([1, 4, None, 1])  # recall@3 = 0.5, MRR = (1 + 0.25 + 0 + 1) / 4 = 0.5625
+
+    failures = evaluate.check_floors(report, min_recall_at_3=0.9, min_mrr=0.6)
+
+    assert failures == [
+        "recall@3 = 50.0%  (2/4) está abaixo do piso de 90.0%. Fora do top 3: q1, q2",
+        "MRR = 0.562 está abaixo do piso de 0.600",
+    ]
+
+
+def test_check_floors_only_checks_the_given_floor() -> None:
+    report = _report([1, 4, None, 1])
+
+    assert evaluate.check_floors(report, min_mrr=0.5) == []
+    assert len(evaluate.check_floors(report, min_recall_at_3=0.9)) == 1
+
+
+def test_cli_passes_when_metrics_reach_the_floor(tmp_path: Path, capsys) -> None:
+    _, baseline = run(tmp_path, "--no-llm")
+    recall3 = baseline["retrieval"]["recall@3"]
+    mrr = baseline["retrieval"]["mrr"]
+
+    code, report = run(
+        tmp_path, "--no-llm", "--min-recall-at-3", str(recall3), "--min-mrr", str(mrr)
+    )
+
+    assert code == 0
+    assert report["retrieval"] == baseline["retrieval"]
+    out = capsys.readouterr()
+    assert "OK: pisos mínimos atendidos" in out.out
+    assert "FALHOU" not in out.err
+
+
+def test_cli_fails_with_message_and_exit_code_below_the_floor(tmp_path: Path, capsys) -> None:
+    # Com o embedder falso, "devolucao-site" fica fora do top 3 (recall@3 = 10/11).
+    _, baseline = run(tmp_path, "--no-llm")
+    assert baseline["retrieval"]["recall@3"] < 1.0
+    capsys.readouterr()
+
+    code, report = run(tmp_path, "--no-llm", "--min-recall-at-3", "1", "--min-mrr", "0.99")
+
+    assert code == evaluate.EXIT_BELOW_FLOOR != 0
+    assert report is not None  # o relatório é salvo mesmo falhando (vira artefato no CI)
+    err = capsys.readouterr().err
+    assert "FALHOU: qualidade da recuperação abaixo do piso mínimo." in err
+    assert "recall@3 = 90.9%  (10/11) está abaixo do piso de 100.0%" in err
+    assert "Fora do top 3: devolucao-site" in err
+    assert "MRR = " in err and "está abaixo do piso de 0.990" in err
+    assert "eval.json" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("value", ["1.5", "-0.1", "noventa"])
+def test_cli_rejects_invalid_floor(tmp_path: Path, capsys, value: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        run(tmp_path, "--no-llm", "--min-recall-at-3", value)
+
+    assert exc.value.code != 0
+    assert "esperava um número entre 0 e 1" in capsys.readouterr().err

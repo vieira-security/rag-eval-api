@@ -1,0 +1,52 @@
+name: Avaliação
+
+# Avaliação de recuperação com o modelo REAL de embeddings (sem LLM).
+# Falha se recall@3 ou MRR ficarem abaixo do piso mínimo (ver README, "Avaliação no CI").
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  EMBEDDING_MODEL: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  # Pasta onde o fastembed guarda o modelo baixado (~220 MB); é ela que vai para o cache.
+  FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.cache/fastembed
+
+jobs:
+  retrieval-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+
+      - name: Instalar dependências
+        run: uv sync --locked
+
+      # Chave fixa com o nome do modelo: o download só acontece na 1ª execução
+      # (ou se o modelo mudar). Para forçar um novo download, troque o sufixo -v1.
+      - name: Cache do modelo de embeddings
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FASTEMBED_CACHE_PATH }}
+          key: fastembed-${{ env.EMBEDDING_MODEL }}-v1
+
+      - name: Avaliação de recuperação (piso mínimo)
+        run: >-
+          uv run python -m rag_eval.evaluate --no-llm
+          --chunk-size 800 --overlap 150 --top-k 3
+          --min-recall-at-3 0.9 --min-mrr 0.6
+
+      - name: Publicar reports/eval.json
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: reports/eval.json
+          if-no-files-found: warn

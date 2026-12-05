@@ -11,8 +11,10 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     strategy:
+      # Sem fail-fast: se uma versão quebrar, as outras continuam e o problema fica visível.
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
@@ -29,5 +31,6 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
 
+      # Testes slow (modelo real) e ollama ficam de fora pelo addopts do pyproject.toml.
       - name: Testes (pytest)
         run: uv run pytest
