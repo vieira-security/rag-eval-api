@@ -75,7 +75,7 @@
   - Decisão: manter o padrão 800/150 com `llama3.2:3b` por enquanto. Testar overlap e `top_k=5` depois.
 - Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
 
-### PR 6: avaliação de recuperação no CI (em revisão)
+### PR 6: avaliação de recuperação no CI (mergeado)
 - Novo workflow `.github/workflows/eval.yml` ("Avaliação"), em push e pull request, só em Python 3.14: `uv sync --locked` e `uv run python -m rag_eval.evaluate --no-llm --chunk-size 800 --overlap 150 --top-k 3 --min-recall-at-3 0.9 --min-mrr 0.6` com o modelo **real** de embeddings.
   - Cache do modelo com `actions/cache`: `FASTEMBED_CACHE_PATH` aponta para `.cache/fastembed` (já no `.gitignore`) e a chave é fixa, `fastembed-<nome do modelo>-v1`. O download (~220 MB) só acontece na 1ª execução ou se o modelo mudar.
   - `reports/eval.json` publicado como artefato `eval-report` com `if: always()`, também quando o job falha.
@@ -88,6 +88,17 @@
 - Validação com o modelo real: o download do Hugging Face é bloqueado no sandbox de desenvolvimento, então a conferência foi feita pelo próprio job "Avaliação" no PR: recall@1 54,5% (6/11), recall@3 100% (11/11), MRR 0.758 (os mesmos números do PR 5), "OK: pisos mínimos atendidos", artefato `eval-report` publicado e cache do modelo salvo. Os 4 jobs de lint/testes (3.11 a 3.14) passaram.
 - Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
 
+### PR 7: README final com demo (em revisão)
+- README reorganizado para quem chega pela primeira vez (ex.: recrutador): o caminho feliz vem na frente e os detalhes técnicos continuam mais abaixo, ligados a partir do topo.
+  - Topo: título e os dois badges (`ci.yml` e `eval.yml`), seguidos de "o que é e por que importa" em poucas linhas: citações verificáveis (documento + `start`/`end`), qualidade medida (recall@k, MRR, fidelidade da resposta e da citação) e avaliação no CI que barra regressão (recall@3 >= 0,9 e MRR >= 0,6). Saiu a linha "Status: em construção".
+  - "Como usar em 5 passos": um bloco só com instalar, indexar, subir a API, perguntar e avaliar, com links para as seções de detalhe (Ollama, flags, erros, outro LLM).
+  - "Demo" (antes "🚧 Em breve"): o exemplo real de `POST /ask` com `llama3.2:3b` ("A que horas a loja abre no domingo?", cita `[1]`, `horario-e-contato.txt` 0–648), movido para cá; a tabela de avaliação com os números reais do PR 5 (sem nova rodada do LLM); e uma prova visual.
+  - Prova visual: `docs/eval-ci.png` (~280 KB), o texto do log real do job "Avaliação" na `main` (run do merge `cbb2bf6`) renderizado como terminal com Playwright, sem editar números (recall@1 54,5%, recall@3 100%, MRR 0.758, "OK: pisos mínimos atendidos"). A mesma saída está em texto num bloco `console` logo abaixo. Não é um print de tela de uma sessão nem um GIF: o modelo de embeddings não baixa no sandbox de desenvolvimento, então a fonte é o log do CI.
+  - "Arquitetura planejada" virou "Arquitetura", com o diagrama ASCII do que existe (ingestão → chunking → embeddings locais → vector store → `/ask` → geração com citações; dataset → `rag_eval.evaluate` → CI com piso).
+  - Limpeza: a tabela de resultados aparece uma vez (na Demo; a seção "Resultados" mantém comandos e interpretação), e frases que ainda falavam do PR 5 no futuro foram atualizadas. Erros do `/ask`, decisões, limitações, como rodar a avaliação com/sem LLM e a subseção "Avaliação no CI" (piso, porquê, artefato `eval.json`) foram mantidos.
+- Os testes que leem o README (saída do `ingest`, do `index` e o JSON do `/ask`) continuam passando sem mudança.
+- Só documentação: nenhuma mudança de código, métricas, pisos, workflows ou dependências (`uv.lock` inalterado). Nenhum segredo.
+
 ## Roadmap
 
 | PR | Escopo | Status |
@@ -97,16 +108,11 @@
 | 3 | Embeddings e recuperação com vector store local | ✅ mergeado |
 | 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | ✅ mergeado |
 | 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | ✅ mergeado |
-| 6 | Avaliação rodando no CI (recuperação, com piso mínimo) | 🔍 em revisão |
-| 7 | README final com demo | ⏭️ próximo |
-
-Pendente para depois: suporte a PDF na ingestão.
+| 6 | Avaliação rodando no CI (recuperação, com piso mínimo) | ✅ mergeado |
+| 7 | README final com demo | 🔍 em revisão |
 
 ## Próximo passo
 
-**PR 7: README final com demo.**
-- O que é e por que importa, em poucas linhas, no topo.
-- Como usar em poucos passos (instalar, indexar, subir a API, perguntar, avaliar).
-- Print/GIF ou exemplo real de `/ask` com citações e a tabela de avaliação com os números reais.
-- Substituir a seção "Demo" (hoje "em breve").
-- Depois: testar outros `overlap` e `top_k=5` com a avaliação (agora com piso no CI) antes de mudar o padrão.
+O roadmap de 7 PRs termina no PR 7. Pendências conhecidas, sem PR planejado:
+- Suporte a PDF na ingestão (hoje só `.md` e `.txt`).
+- Testar outros `overlap` e `top_k=5` com a avaliação (agora com piso no CI) antes de mudar o padrão 800/150 com `top_k=3`.
