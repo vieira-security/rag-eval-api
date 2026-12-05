@@ -3,33 +3,154 @@
 [![CI](https://github.com/vieira-security/rag-eval-api/actions/workflows/ci.yml/badge.svg)](https://github.com/vieira-security/rag-eval-api/actions/workflows/ci.yml)
 [![Avaliação](https://github.com/vieira-security/rag-eval-api/actions/workflows/eval.yml/badge.svg)](https://github.com/vieira-security/rag-eval-api/actions/workflows/eval.yml)
 
-API de **RAG (Retrieval-Augmented Generation)** que responde perguntas sobre documentos **com citações das fontes**, acompanhada de uma **suíte de avaliação automática** que mede a qualidade das respostas.
+API de **RAG (Retrieval-Augmented Generation)** que responde perguntas sobre documentos **com citações verificáveis**: cada resposta diz de qual documento veio e em que posições (`start`/`end`) do texto original está o trecho usado.
 
-> Status: em construção, em PRs pequenos. Veja o andamento em [PROGRESSO.md](PROGRESSO.md).
+- **Citações verificáveis:** `documento[start:end] == trecho citado`, garantido por testes. Dá para conferir cada resposta na fonte.
+- **Qualidade medida, não "achada":** um dataset de perguntas mede a recuperação (recall@1, recall@3, MRR) e a geração (a resposta tem o fato? o trecho citado sustenta a resposta? o modelo diz "não sei" quando deve?).
+- **Avaliação no CI que barra regressão:** a cada push e PR, a recuperação é avaliada com o modelo real de embeddings; se **recall@3 < 0,9** ou **MRR < 0,6**, o PR fica vermelho.
+- **100% local, sem chave paga:** embeddings com fastembed (ONNX) e LLM plugável, por padrão `llama3.2:3b` no Ollama.
 
-## Por que importa
+Não é só "chamei um LLM": é recuperação + geração com citações + avaliação no pipeline, com API tipada (FastAPI), testes, lint e CI.
 
-Colocar um LLM para "conversar com documentos" é fácil. O difícil, e o que as empresas pedem, é:
+Projeto completo no escopo atual; suporte a PDF na ingestão fica para depois. Histórico dos PRs em [PROGRESSO.md](PROGRESSO.md).
 
-- **Confiabilidade:** cada resposta cita o trecho de onde veio, então dá para verificar.
-- **Medição:** uma suíte de avaliação mostra se a resposta está correta, fiel ao contexto e bem fundamentada, e se a recuperação trouxe os trechos certos.
-- **Engenharia de verdade:** API tipada, testes, lint e CI; a avaliação roda no pipeline e barra regressões de qualidade.
+## Como usar em 5 passos
 
-## Arquitetura planejada
+Pré-requisitos: Python 3.11 a 3.14 (3.14 recomendado), [uv](https://docs.astral.sh/uv/) e, para o `/ask`, o [Ollama](https://ollama.com/download) ([detalhes da instalação](#1-instale-o-ollama-e-baixe-o-modelo)).
+
+```bash
+# 1. Instale
+git clone https://github.com/vieira-security/rag-eval-api.git && cd rag-eval-api
+uv sync --locked
+ollama pull llama3.2:3b
+
+# 2. Indexe os documentos de exemplo (baixa o modelo de embeddings, ~220 MB, na 1ª vez)
+uv run python -m rag_eval.index data/sample
+
+# 3. Suba a API
+uv run uvicorn rag_eval.main:app --reload
+
+# 4. Pergunte (em outro terminal)
+curl -s -X POST http://localhost:8000/ask -H 'Content-Type: application/json' \
+  -d '{"question": "A que horas a loja abre no domingo?"}'
+
+# 5. Avalie (sem LLM: só recuperação; tire o --no-llm para medir também a geração)
+uv run python -m rag_eval.evaluate --no-llm
+```
+
+Mais detalhes: [instalação e `/health`](#como-rodar-localmente), [ingestão](#ingestão-e-chunking), [indexação e busca](#indexação-e-busca), [`/ask`, erros e outro LLM](#perguntas-com-citações-post-ask), [avaliação](#avaliação) e [testes](#testes-e-lint). A documentação interativa da API fica em <http://localhost:8000/docs>.
+
+## Demo
+
+### Pergunta com citação (`POST /ask`)
+
+```bash
+curl -s -X POST http://localhost:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "A que horas a loja abre no domingo?", "top_k": 3}'
+```
+
+Resposta real com `llama3.2:3b` e os documentos de `data/sample/` (a chamada levou ~6 s em CPU):
+
+```json
+{
+  "answer": "A loja abre no domingo e feriados, das 12h às 18h. [1]",
+  "citations": [
+    {
+      "n": 1,
+      "document_id": "horario-e-contato.txt",
+      "start": 0,
+      "end": 648,
+      "snippet": "Horário de funcionamento e canais de contato da Livraria Ponto Final\n\nA Livraria Ponto Final é uma livraria fictícia, usada apenas como exemplo neste projeto.\n\nA loja física abre de segunda a sábado, das 9h às 21h, e aos domingos e feriados, das 12h às 18h. No dia 25 de dezembro e no dia 1º de janeiro a loja fica fechada.\n\nO atendimento por chat no site funciona todos os dias, das 8h às 22h. Fora desse horário, o cliente pode deixar uma mensagem, que será respondida no próximo dia útil.\n\nPedidos feitos no site até as 14h de um dia útil são enviados no mesmo dia. O prazo de entrega depende do CEP e é informado antes da finalização da compra.",
+      "score": 0.6915241479873657,
+      "chunk_id": "cbff77828e29b4b3"
+    }
+  ],
+  "invalid_citations": [],
+  "unknown": false,
+  "model": "llama3.2:3b",
+  "top_k": 3
+}
+```
+
+A resposta cita `[1]`, e a citação aponta para `horario-e-contato.txt`, posições 0 a 648: o trecho com "aos domingos e feriados, das 12h às 18h". Um teste confere que este exemplo segue o formato da API e que `snippet` é exatamente `documento[start:end]`.
+
+### Avaliação no CI (saída real)
+
+Saída do job "Avaliação" (GitHub Actions) na `main`, com o modelo real de embeddings. A imagem é o texto do log do job, renderizado como terminal, sem edição dos números:
+
+![Saída real do job de avaliação no CI: recall@1 54,5%, recall@3 100%, MRR 0,758, pisos atendidos](docs/eval-ci.png)
+
+<details>
+<summary>Mesma saída em texto</summary>
+
+```console
+$ uv run python -m rag_eval.evaluate --no-llm --chunk-size 800 --overlap 150 --top-k 3 --min-recall-at-3 0.9 --min-mrr 0.6
+Avaliação: 15 perguntas (11 no escopo, 4 fora) | 7 chunks (chunk_size=800, overlap=150) | top_k=3
+Embeddings: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+LLM: desligado (--no-llm)
+
+Recuperação (11 perguntas no escopo)
+  recall@1                           54.5%  (6/11)
+  recall@3                          100.0%  (11/11)
+  MRR                                0.758
+
+Por pergunta
+  id                rank  resposta  citação  não sei
+  horario-domingo      1
+  chat-horario         2
+  clube-vagas          1
+  troca-prazo          2
+  troca-jogos          1
+  devolucao-site       1
+  reembolso-prazo      1
+  troca-defeito        1
+  pontos-livros        2
+  resgate-desconto     3
+  pontos-validade      2
+  fora-pix
+  fora-endereco
+  fora-usados
+  fora-frete
+
+rank: posição do 1º chunk do documento esperado com o trecho-chave (- = nenhum).
+Relatório salvo em reports/eval.json
+OK: pisos mínimos atendidos (recall@3 >= 90.0%, MRR >= 0.600).
+```
+</details>
+
+### Resultados com LLM
+
+Rodada real (PR 5) com as 15 perguntas de [`data/eval/questions.jsonl`](data/eval/questions.jsonl), `top_k=3`, CPU:
+
+| Configuração | recall@1 | recall@3 | MRR | resposta contém o fato | citação sustenta | "não sei" certo | "não sei" indevido |
+|---|---|---|---|---|---|---|---|
+| `chunk_size=800`, `overlap=150`, `llama3.2:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 100% (11/11) | 63.6% (7/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=500`, `overlap=100`, `llama3.2:3b` | 81.8% (9/11) | 90.9% (10/11) | 0.886 | 90.9% (10/11) | 81.8% (9/11) | 100% (4/4) | 0% (0/11) |
+| `chunk_size=800`, `overlap=150`, `qwen2.5:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 63.6% (7/11) | 36.4% (4/11) | 100% (4/4) | 0% (0/11) |
+
+Em resumo: o padrão (800/150, `llama3.2:3b`) acerta o fato em 11/11 e diz "não sei" nas 4 perguntas fora do escopo, mas a citação sustenta a resposta em só 7/11. É exatamente o tipo de problema que só aparece porque a citação é medida. Interpretação completa e comandos em [Resultados](#resultados).
+
+## Arquitetura
+
+Tudo abaixo está implementado:
 
 ```
-Documentos ──► Ingestão ──► Chunking ──► Embeddings ──► Vector store local
-                                                             │
-Pergunta ──► /ask ──► Recuperação (top-k) ◄──────────────────┘
-                          │
-                          ▼
-              Geração com citações (LLM plugável, ex.: Ollama)
-                          │
-                          ▼
-               Resposta + fontes citadas
-                          │
-                          ▼
-      Avaliação: dataset de perguntas + métricas (no CI)
+Documentos .md/.txt ──► Ingestão ──► Chunking (start/end) ──► Embeddings locais ──► Vector store
+  (data/sample/)                                              (fastembed/ONNX)     (numpy, .index/)
+                                                                                        │
+Pergunta ──► POST /ask ──► Recuperação top-k ◄──────────────────────────────────────────┘
+                                │
+                                ▼
+                 Geração com citações [n] (LLM plugável: Ollama ou API compatível com OpenAI)
+                                │
+                                ▼
+            Resposta + citações (documento, start, end, trecho) ou "não sei"
+
+Dataset de perguntas ──► rag_eval.evaluate ──► recall@k, MRR, fidelidade da resposta e da citação
+                                │
+                                ▼
+                 CI (eval.yml): recuperação com piso recall@3 >= 0,9 e MRR >= 0,6
 ```
 
 | Etapa | O que faz |
@@ -39,7 +160,7 @@ Pergunta ──► /ask ──► Recuperação (top-k) ◄───────
 | Embeddings | Converte os trechos em vetores com um modelo local (fastembed/ONNX, sem chave de API) |
 | Recuperação | Busca os trechos mais relevantes para a pergunta em um vector store local (numpy) |
 | Geração com citações | O LLM responde usando só os trechos recuperados e cita cada fonte |
-| Avaliação | Dataset de perguntas com o documento e o trecho-chave esperados, com métricas de recuperação e de resposta |
+| Avaliação | Dataset de perguntas com o documento e o trecho-chave esperados, com métricas de recuperação e de resposta; a de recuperação roda no CI com piso mínimo |
 
 O LLM é **plugável** e o projeto não exige nenhuma chave paga: dá para rodar 100% local com Ollama.
 
@@ -193,28 +314,7 @@ curl -s -X POST http://localhost:8000/ask \
   -d '{"question": "A que horas a loja abre no domingo?", "top_k": 3}'
 ```
 
-Resposta real com `llama3.2:3b` e os documentos de `data/sample/` (a chamada levou ~6 s em CPU):
-
-```json
-{
-  "answer": "A loja abre no domingo e feriados, das 12h às 18h. [1]",
-  "citations": [
-    {
-      "n": 1,
-      "document_id": "horario-e-contato.txt",
-      "start": 0,
-      "end": 648,
-      "snippet": "Horário de funcionamento e canais de contato da Livraria Ponto Final\n\nA Livraria Ponto Final é uma livraria fictícia, usada apenas como exemplo neste projeto.\n\nA loja física abre de segunda a sábado, das 9h às 21h, e aos domingos e feriados, das 12h às 18h. No dia 25 de dezembro e no dia 1º de janeiro a loja fica fechada.\n\nO atendimento por chat no site funciona todos os dias, das 8h às 22h. Fora desse horário, o cliente pode deixar uma mensagem, que será respondida no próximo dia útil.\n\nPedidos feitos no site até as 14h de um dia útil são enviados no mesmo dia. O prazo de entrega depende do CEP e é informado antes da finalização da compra.",
-      "score": 0.6915241479873657,
-      "chunk_id": "cbff77828e29b4b3"
-    }
-  ],
-  "invalid_citations": [],
-  "unknown": false,
-  "model": "llama3.2:3b",
-  "top_k": 3
-}
-```
+A resposta segue o formato do exemplo real na [Demo](#pergunta-com-citação-post-ask). Campos:
 
 - `citations`: só as fontes que o modelo de fato citou, na ordem da primeira citação. `snippet` é o trecho completo, então `documento[start:end] == snippet`.
 - `invalid_citations`: números citados que não correspondem a nenhuma fonte (ex.: `[5]` com `top_k=3`). Saem de `citations` e ficam listados aqui; o texto de `answer` não é alterado.
@@ -238,10 +338,10 @@ Qualquer servidor compatível com a API de chat da OpenAI (vLLM, LM Studio, llam
 ### Decisões
 
 - **Interface `LLM`** (`Protocol` com `model_name` e `generate(prompt) -> str`): a geração não depende do Ollama. Os testes usam um LLM falso e determinístico, e a API troca LLM e retriever por injeção de dependência do FastAPI (`Depends(get_llm)`, `Depends(get_retriever)`).
-- **Modelo padrão: `llama3.2:3b`**: é pequeno (~2 GB, roda em CPU com 8 GB de RAM), o português está entre os 8 idiomas com suporte oficial da Meta, tem contexto longo (128k tokens, sobra para os top-k trechos) e a licença permite uso comercial. A alternativa mais forte é `qwen2.5:3b`, que tem suporte a português e costuma seguir melhor formatos pedidos no prompt (como as citações), mas a versão 3B tem licença só para pesquisa; basta `OLLAMA_MODEL=qwen2.5:3b` para trocar. A comparação de verdade entre os dois fica para a avaliação do PR 5.
+- **Modelo padrão: `llama3.2:3b`**: é pequeno (~2 GB, roda em CPU com 8 GB de RAM), o português está entre os 8 idiomas com suporte oficial da Meta, tem contexto longo (128k tokens, sobra para os top-k trechos) e a licença permite uso comercial. A alternativa mais forte é `qwen2.5:3b`, que tem suporte a português e costuma seguir melhor formatos pedidos no prompt (como as citações), mas a versão 3B tem licença só para pesquisa; basta `OLLAMA_MODEL=qwen2.5:3b` para trocar. Na avaliação, o `qwen2.5:3b` não foi melhor (ver [Resultados](#resultados)).
 - **Temperatura 0**: respostas o mais estáveis possível, o que ajuda a avaliar e a reproduzir.
 - **Prompt em português com fontes numeradas** e regra explícita de "não sei": o modelo deve responder exatamente "Não sei com base nos documentos fornecidos." quando as fontes não têm a resposta. A detecção aceita variações ("não sei", "nao sei", com aspas).
-- **Citações inválidas são sinalizadas, não escondidas**: saem de `citations`, mas o texto da resposta fica como o modelo gerou e os números aparecem em `invalid_citations`. Isso é sinal de alucinação que o PR 5 pode medir.
+- **Citações inválidas são sinalizadas, não escondidas**: saem de `citations`, mas o texto da resposta fica como o modelo gerou e os números aparecem em `invalid_citations`. Isso é sinal de alucinação, medido na avaliação ("com citação inválida").
 - **503 para índice ausente, modelo de embeddings indisponível e LLM fora do ar**: o problema é de algo de que a API depende, não do pedido; a mensagem diz o que falhou e como resolver, sem traceback (o erro técnico do modelo de embeddings vai para o log do servidor).
 - **Índice vazio**: responde "não sei" sem chamar o LLM.
 
@@ -304,15 +404,7 @@ A saída é uma tabela com as métricas agregadas e uma linha por pergunta (`ran
 
 ### Resultados
 
-Rodada real com os documentos de `data/sample/`:
-
-| Configuração | recall@1 | recall@3 | MRR | resposta contém o fato | citação sustenta | "não sei" certo | "não sei" indevido |
-|---|---|---|---|---|---|---|---|
-| `chunk_size=800`, `overlap=150`, `llama3.2:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 100% (11/11) | 63.6% (7/11) | 100% (4/4) | 0% (0/11) |
-| `chunk_size=500`, `overlap=100`, `llama3.2:3b` | 81.8% (9/11) | 90.9% (10/11) | 0.886 | 90.9% (10/11) | 81.8% (9/11) | 100% (4/4) | 0% (0/11) |
-| `chunk_size=800`, `overlap=150`, `qwen2.5:3b` | 54.5% (6/11) | 100% (11/11) | 0.758 | 63.6% (7/11) | 36.4% (4/11) | 100% (4/4) | 0% (0/11) |
-
-Taxa de citação inválida: 0% (0/15) nas três configurações; `top_k=3`; embedder `paraphrase-multilingual-MiniLM-L12-v2`; CPU.
+Os números reais estão na tabela da [Demo](#resultados-com-llm). Taxa de citação inválida: 0% (0/15) nas três configurações; `top_k=3`; embedder `paraphrase-multilingual-MiniLM-L12-v2`; CPU.
 
 Comando de cada linha:
 
@@ -388,10 +480,6 @@ uv run pytest -m ollama
 
 Nenhuma chave ou segredo fica no código. As variáveis de ambiente estão documentadas em [`.env.example`](.env.example); copie esse arquivo para `.env` quando for necessário.
 
-## Demo
-
-🚧 **Em breve:** exemplo de pergunta, resposta com citações e relatório de avaliação.
-
 ## Estrutura
 
 ```
@@ -413,6 +501,7 @@ data/sample/         # documentos de exemplo (fictícios)
 data/eval/           # perguntas de avaliação (JSONL)
 tests/               # testes (pytest)
 .github/workflows/   # CI: ci.yml (lint e testes) e eval.yml (avaliação com piso)
+docs/                # imagem da demo (saída real do job de avaliação)
 PROGRESSO.md         # o que já foi feito e o roadmap
 ```
 
