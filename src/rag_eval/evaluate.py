@@ -4,6 +4,7 @@ Uso:
 
     uv run python -m rag_eval.evaluate            # recuperação + geração (precisa do LLM)
     uv run python -m rag_eval.evaluate --no-llm   # só recuperação
+    uv run python -m rag_eval.evaluate --no-llm --min-recall-at-3 0.9 --min-mrr 0.6  # CI
 
 O índice é sempre gerado de novo a partir dos documentos, com o `--chunk-size`
 e o `--overlap` pedidos, numa pasta temporária: o `.index/` principal só é
@@ -11,6 +12,10 @@ lido, como cache de embeddings, e nunca é alterado.
 
 Imprime uma tabela e salva um relatório JSON (padrão: `reports/eval.json`) com
 as métricas agregadas e o resultado de cada pergunta.
+
+Com `--min-recall-at-3` e/ou `--min-mrr`, a avaliação vira um "portão" de
+qualidade: se alguma métrica de recuperação ficar abaixo do piso, o comando
+diz o que falhou e sai com código 3 (o relatório é salvo mesmo assim).
 """
 
 from __future__ import annotations
@@ -51,6 +56,8 @@ from rag_eval.vector_store import VectorStore
 DEFAULT_DOCS = Path("data/sample")
 DEFAULT_OUTPUT = Path("reports/eval.json")
 RECALL_KS = (1, 3)
+# Código de saída quando uma métrica fica abaixo do piso (1 = erro de execução).
+EXIT_BELOW_FLOOR = 3
 
 
 def _chunk_ref(result: SearchResult, key_fact: str | None) -> dict[str, Any]:
@@ -225,6 +232,48 @@ def format_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def check_floors(
+    report: dict[str, Any],
+    min_recall_at_3: float | None = None,
+    min_mrr: float | None = None,
+) -> list[str]:
+    """Compara as métricas de recuperação com os pisos. Devolve as falhas (vazio = passou).
+
+    O piso é inclusivo: métrica igual ao piso passa. Um piso `None` não é conferido.
+    A mensagem de recall@3 lista as perguntas cujo trecho certo ficou fora do top 3.
+    """
+    retrieval = report["retrieval"]
+    total = retrieval["questions"]
+    failures = []
+    if min_recall_at_3 is not None and retrieval["recall@3"] < min_recall_at_3:
+        missed = [
+            q["id"]
+            for q in report["questions"]
+            if not q["out_of_scope"]
+            and (q["retrieval"]["rank"] is None or q["retrieval"]["rank"] > 3)
+        ]
+        failures.append(
+            f"recall@3 = {_pct(retrieval['recall@3'], total).strip()} está abaixo do piso de "
+            f"{min_recall_at_3 * 100:.1f}%. Fora do top 3: {', '.join(missed)}"
+        )
+    if min_mrr is not None and retrieval["mrr"] < min_mrr:
+        failures.append(f"MRR = {retrieval['mrr']:.3f} está abaixo do piso de {min_mrr:.3f}")
+    return failures
+
+
+def _fraction(text: str) -> float:
+    """Tipo do argparse para os pisos: número entre 0 e 1."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"esperava um número entre 0 e 1, recebi {text!r}"
+        ) from None
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(f"esperava um número entre 0 e 1, recebi {text!r}")
+    return value
+
+
 def build_eval_index(
     docs: Path, chunk_size: int, overlap: int, embedder: Embedder, cache_dir: Path
 ) -> VectorStore:
@@ -263,6 +312,18 @@ def main(
         help="índice usado só como cache de embeddings (não é alterado)",
     )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--min-recall-at-3",
+        type=_fraction,
+        default=None,
+        help=f"piso de recall@3 (0 a 1); abaixo dele sai com código {EXIT_BELOW_FLOOR}",
+    )
+    parser.add_argument(
+        "--min-mrr",
+        type=_fraction,
+        default=None,
+        help=f"piso de MRR (0 a 1); abaixo dele sai com código {EXIT_BELOW_FLOOR}",
+    )
     args = parser.parse_args(argv)
 
     if args.top_k <= 0:
@@ -330,6 +391,24 @@ def main(
     )
     print(format_report(report))
     print(f"Relatório salvo em {args.output.as_posix()}")
+
+    if args.min_recall_at_3 is None and args.min_mrr is None:
+        return 0
+    failures = check_floors(report, args.min_recall_at_3, args.min_mrr)
+    if failures:
+        print(
+            "\nFALHOU: qualidade da recuperação abaixo do piso mínimo.\n  "
+            + "\n  ".join(failures)
+            + f"\nVeja, por pergunta, o rank e os top-k chunks em {args.output.as_posix()}.",
+            file=sys.stderr,
+        )
+        return EXIT_BELOW_FLOOR
+    floors = []
+    if args.min_recall_at_3 is not None:
+        floors.append(f"recall@3 >= {args.min_recall_at_3 * 100:.1f}%")
+    if args.min_mrr is not None:
+        floors.append(f"MRR >= {args.min_mrr:.3f}")
+    print(f"OK: pisos mínimos atendidos ({', '.join(floors)}).")
     return 0
 
 

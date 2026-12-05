@@ -1,6 +1,7 @@
 # rag-eval-api
 
 [![CI](https://github.com/vieira-security/rag-eval-api/actions/workflows/ci.yml/badge.svg)](https://github.com/vieira-security/rag-eval-api/actions/workflows/ci.yml)
+[![Avaliação](https://github.com/vieira-security/rag-eval-api/actions/workflows/eval.yml/badge.svg)](https://github.com/vieira-security/rag-eval-api/actions/workflows/eval.yml)
 
 API de **RAG (Retrieval-Augmented Generation)** que responde perguntas sobre documentos **com citações das fontes**, acompanhada de uma **suíte de avaliação automática** que mede a qualidade das respostas.
 
@@ -44,7 +45,7 @@ O LLM é **plugável** e o projeto não exige nenhuma chave paga: dá para rodar
 
 ## Como rodar localmente
 
-Pré-requisitos: Python 3.11+ e [uv](https://docs.astral.sh/uv/), o gerenciador de pacotes usado no projeto.
+Pré-requisitos: Python 3.11 a 3.14 (**3.14 é a versão padrão recomendada**; o CI testa as quatro) e [uv](https://docs.astral.sh/uv/), o gerenciador de pacotes usado no projeto. Para usar a 3.14 com o uv: `uv sync --locked -p 3.14`.
 
 ```bash
 git clone https://github.com/vieira-security/rag-eval-api.git
@@ -295,7 +296,7 @@ Recuperação e geração (precisa do Ollama rodando com o modelo baixado, como 
 uv run python -m rag_eval.evaluate
 ```
 
-Opções: `--top-k` (trechos enviados ao LLM, padrão 3; não muda recall@1, recall@3 e MRR), `--chunk-size` e `--overlap` (padrão 800 e 150), `--no-llm`, `--output` (padrão `reports/eval.json`), `--dataset` e `--docs`. Para trocar de LLM, use as mesmas variáveis do `/ask` (ex.: `OLLAMA_MODEL=qwen2.5:3b`).
+Opções: `--top-k` (trechos enviados ao LLM, padrão 3; não muda recall@1, recall@3 e MRR), `--chunk-size` e `--overlap` (padrão 800 e 150), `--no-llm`, `--output` (padrão `reports/eval.json`), `--dataset`, `--docs` e os pisos `--min-recall-at-3`/`--min-mrr` (ver [Avaliação no CI](#avaliação-no-ci)). Para trocar de LLM, use as mesmas variáveis do `/ask` (ex.: `OLLAMA_MODEL=qwen2.5:3b`).
 
 O índice é sempre gerado a partir dos documentos com o `--chunk-size`/`--overlap` pedidos, **numa pasta temporária**: o `.index/` principal só é lido como cache de embeddings e nunca é alterado. Assim, comparar `--chunk-size 500` não estraga o índice usado pela API.
 
@@ -333,9 +334,33 @@ OLLAMA_MODEL=qwen2.5:3b uv run python -m rag_eval.evaluate
 - **`llama3.2:3b`:** acertou o fato nas 11 e disse "não sei" nas 4 fora do escopo, porém a citação sustentou a resposta em só 7/11: em geral ele cita o 1º chunk, que nem sempre contém o fato (o caso "30 dias corridos").
 - **Chunk 500 e overlap 100:** recall@1 e a citação que sustenta sobem para 81,8% e esse caso de troca se resolve. Em troca, "quando os pontos expiram" cai para o 4º lugar, sai do top-3 enviado ao LLM e a resposta erra (recall@3 e fato na resposta caem para 90,9%).
 - **`qwen2.5:3b`:** no mesmo chunk 800, não foi melhor na geração (fato 63,6%, citação 36,4%), em parte por respostas curtas demais para a comparação estrita ("20" ≠ "20 pessoas").
-- **Conclusão:** mantemos o padrão (800/150, `llama3.2:3b`) por enquanto. Próximo passo é testar overlap e `top_k=5` e, no PR 6, um piso de recall@3 no CI.
+- **Conclusão:** mantemos o padrão (800/150, `llama3.2:3b`) por enquanto. Próximo passo é testar overlap e `top_k=5`.
 
-Os testes padrão usam embedder e LLM falsos (sem rede), então conferem o cálculo das métricas, não a qualidade dos modelos. A avaliação rodando no CI, com um piso mínimo para as métricas de recuperação, fica para o PR 6.
+Os testes padrão usam embedder e LLM falsos (sem rede), então conferem o cálculo das métricas, não a qualidade dos modelos. Quem confere a qualidade é a avaliação no CI, logo abaixo.
+
+### Avaliação no CI
+
+A cada push e pull request, o workflow [Avaliação](.github/workflows/eval.yml) roda a avaliação **de recuperação** com o modelo **real** de embeddings (o mesmo da API), no padrão `chunk_size=800`, `overlap=150`, `top_k=3`:
+
+```bash
+uv run python -m rag_eval.evaluate --no-llm --min-recall-at-3 0.9 --min-mrr 0.6
+```
+
+**O piso:** o job falha se **recall@3 < 90%** ou **MRR < 0,6**. Hoje os números reais são recall@3 = 100% (11/11) e MRR = 0,758; o piso deixa uma folga, para não quebrar por uma variação pequena, mas pega uma piora de verdade: com 11 perguntas, basta 2 delas saírem do top 3 para o job ficar vermelho.
+
+**Por quê:** os testes normais pegam bug de código (uma função que quebra, um campo que some), mas não percebem quando o RAG fica **pior**. Trocar o tamanho do chunk, o modelo de embeddings, o texto dos documentos ou a forma de cortar o texto pode passar em todos os testes e, mesmo assim, fazer o trecho certo deixar de chegar ao LLM. Esse job transforma a qualidade da recuperação num teste: se a mudança piora a busca, o PR fica vermelho e a mensagem diz qual métrica caiu e quais perguntas ficaram fora do top 3. Exemplo ilustrativo do formato:
+
+```
+FALHOU: qualidade da recuperação abaixo do piso mínimo.
+  recall@3 = 81.8%  (9/11) está abaixo do piso de 90.0%. Fora do top 3: pontos-validade, troca-prazo
+Veja, por pergunta, o rank e os top-k chunks em reports/eval.json.
+```
+
+O comando sai com código 3 quando fica abaixo do piso (1 é erro de execução, como modelo indisponível) e salva o relatório mesmo assim. Sem `--min-recall-at-3`/`--min-mrr`, nada muda: a avaliação só mede.
+
+**Como ver o `eval.json`:** na aba *Actions* do GitHub, abra a execução do workflow "Avaliação" e baixe o artefato **`eval-report`** no fim da página (ele é publicado também quando o job falha). Dentro está o `eval.json` com o rank de cada pergunta e os top-k chunks recuperados (com `has_key_fact`), para ver onde errou.
+
+O que **não** roda no CI: a geração com LLM (precisa de um Ollama com o modelo baixado e é lenta em CPU) e os testes `slow`/`ollama`. O modelo de embeddings (~220 MB) fica em cache entre as execuções (`actions/cache`, chave com o nome do modelo), então só é baixado na primeira vez ou se o modelo mudar.
 
 ## Testes e lint
 
@@ -345,7 +370,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request. Os testes padrão usam um embedder falso e um LLM falso (o cliente do Ollama é testado com um transporte HTTP falso): **sem rede, sem Ollama e sem baixar modelo**, então o CI continua rápido.
+O CI (GitHub Actions) roda esses mesmos comandos a cada push e pull request, com Python 3.11, 3.12, 3.13 e 3.14 (além do job de [avaliação no CI](#avaliação-no-ci), só em 3.14). Os testes padrão usam um embedder falso e um LLM falso (o cliente do Ollama é testado com um transporte HTTP falso): **sem rede, sem Ollama e sem baixar modelo**, então o CI continua rápido.
 
 Há também testes de integração com o modelo real, marcados com `@pytest.mark.slow` e fora da execução padrão. Para rodá-los (baixa o modelo na primeira vez):
 
@@ -387,7 +412,7 @@ src/rag_eval/        # pacote da aplicação
 data/sample/         # documentos de exemplo (fictícios)
 data/eval/           # perguntas de avaliação (JSONL)
 tests/               # testes (pytest)
-.github/workflows/   # CI
+.github/workflows/   # CI: ci.yml (lint e testes) e eval.yml (avaliação com piso)
 PROGRESSO.md         # o que já foi feito e o roadmap
 ```
 

@@ -8,7 +8,7 @@
 - Projeto Python 3.11+ com `pyproject.toml`, gerenciado com **uv** (`uv.lock` versionado), e pacote em `src/rag_eval/`.
 - App FastAPI com `GET /health` que retorna `{"status": "ok"}`.
 - Testes com pytest (`TestClient`) e lint/formatação com ruff.
-- CI no GitHub Actions (`.github/workflows/ci.yml`): lint e testes em push e pull request, com Python 3.11 e 3.12.
+- CI no GitHub Actions (`.github/workflows/ci.yml`): lint e testes em push e pull request, com Python 3.11 e 3.12 (no PR 6: 3.11 a 3.14).
 - README em português e `.env.example`, sem nenhum segredo no código.
 - Observação: `opentelemetry-api` está travado em `<1.46` por uma incompatibilidade upstream com o FastAPI 0.165. Remover a trava quando houver correção.
 
@@ -50,7 +50,7 @@
 - README: aviso de que o `curl | sh` do Ollama no Linux pede sudo, com a página oficial de download como alternativa.
 - Limitação registrada para o PR 5 medir: em "Em quantos dias posso trocar um livro?", o modelo respondeu certo (30 dias corridos), mas citou o chunk `politica-de-trocas.md [931:1451]`, que não contém o fato (ele está em `[0:625]`). `invalid_citations` só confere se o número existe, não se o trecho sustenta a frase.
 
-### PR 5: dataset de avaliação e métricas (em revisão)
+### PR 5: dataset de avaliação e métricas (mergeado)
 - `data/eval/questions.jsonl`: 15 perguntas em português sobre `data/sample/`. 11 dentro do escopo (3 a 5 por documento), cada uma com `id`, `question`, `expected_document` e `key_fact` (substring que precisa estar no chunk certo e na resposta, ex.: "30 dias corridos", "12h"); 4 fora do escopo (Pix, endereço, livros usados, preço do frete) com `expected_answer: "não sei"`.
 - `src/rag_eval/eval_dataset.py`: leitura do JSONL com validação (campos exatos, textos não vazios, ids únicos, linha do erro na mensagem) e `validate_against_documents`. Teste garante que cada trecho-chave existe, e uma única vez, no documento indicado; a CLI também confere antes de rodar.
 - `src/rag_eval/metrics.py` (funções puras): `first_relevant_rank` (chunk relevante = documento esperado **e** trecho-chave), `recall_at_k`, `mean_reciprocal_rank`, `answer_contains_fact`, `citation_supports_answer` (algum trecho citado contém o trecho-chave; mede a limitação do PR 4) e `rate`. Comparação de texto sem maiúsculas, acentos e espaços repetidos (`normalize_text`, agora público em `generation.py`).
@@ -75,6 +75,19 @@
   - Decisão: manter o padrão 800/150 com `llama3.2:3b` por enquanto. Testar overlap e `top_k=5` depois.
 - Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
 
+### PR 6: avaliação de recuperação no CI (em revisão)
+- Novo workflow `.github/workflows/eval.yml` ("Avaliação"), em push e pull request, só em Python 3.14: `uv sync --locked` e `uv run python -m rag_eval.evaluate --no-llm --chunk-size 800 --overlap 150 --top-k 3 --min-recall-at-3 0.9 --min-mrr 0.6` com o modelo **real** de embeddings.
+  - Cache do modelo com `actions/cache`: `FASTEMBED_CACHE_PATH` aponta para `.cache/fastembed` (já no `.gitignore`) e a chave é fixa, `fastembed-<nome do modelo>-v1`. O download (~220 MB) só acontece na 1ª execução ou se o modelo mudar.
+  - `reports/eval.json` publicado como artefato `eval-report` com `if: always()`, também quando o job falha.
+- Piso mínimo implementado em Python, no próprio `rag_eval.evaluate`: flags `--min-recall-at-3` e `--min-mrr` (número de 0 a 1, piso inclusivo) e função pura `check_floors(report, ...)`. Abaixo do piso: relatório salvo mesmo assim, mensagem em stderr com a métrica, o valor, o piso e as perguntas fora do top 3, e **código de saída 3** (1 continua sendo erro de execução). Sem as flags, nada muda.
+- Piso escolhido a partir dos números reais do PR 5 (800/150: recall@3 = 100%, MRR = 0.758) com folga: recall@3 >= 0.9 e MRR >= 0.6. Com 11 perguntas, uma pergunta fora do top 3 (90,9%) ainda passa; duas (81,8%) reprovam. A configuração 500/100 (recall@3 90,9%, MRR 0.886) também passaria.
+- Matriz do job de lint/testes: Python 3.11, 3.12, 3.13 e 3.14, com `fail-fast: false`. Nenhuma versão quebrou por dependência: `onnxruntime` 1.32.0 (do `uv.lock`) tem wheels para cp311 a cp314; `uv sync --locked` e `pytest` passaram localmente em 3.11, 3.13 e 3.14. README indica 3.14 como versão padrão recomendada.
+- Geração com LLM e testes `slow`/`ollama` continuam fora do CI.
+- Testes sem rede (embedder falso): `check_floors` passa acima e exatamente no piso, reprova cada métrica com a mensagem exata (listando as perguntas fora do top 3) e só confere o piso pedido; CLI passa com os pisos no valor medido, reprova com código 3, mensagem e relatório salvo, e recusa piso inválido (`1.5`, `-0.1`, texto).
+- README: subseção "Avaliação no CI" (o que roda, o piso e por quê, como baixar o `eval.json`), badge do workflow "Avaliação" e versões de Python.
+- Validação com o modelo real: o download do Hugging Face é bloqueado no sandbox de desenvolvimento, então a conferência foi feita pelo próprio job "Avaliação" no PR: recall@1 54,5% (6/11), recall@3 100% (11/11), MRR 0.758 (os mesmos números do PR 5), "OK: pisos mínimos atendidos", artefato `eval-report` publicado e cache do modelo salvo. Os 4 jobs de lint/testes (3.11 a 3.14) passaram.
+- Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
+
 ## Roadmap
 
 | PR | Escopo | Status |
@@ -83,16 +96,17 @@
 | 2 | Ingestão de documentos e chunking (com metadados de origem) | ✅ mergeado |
 | 3 | Embeddings e recuperação com vector store local | ✅ mergeado |
 | 4 | Geração com citações e endpoint `/ask` com LLM plugável, sem chave paga obrigatória (ex.: Ollama) | ✅ mergeado |
-| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | 🔍 em revisão |
-| 6 | Avaliação rodando no CI | ⏭️ próximo |
-| 7 | README final com demo | ⏳ |
+| 5 | Dataset de avaliação e métricas (recuperação e qualidade da resposta) | ✅ mergeado |
+| 6 | Avaliação rodando no CI (recuperação, com piso mínimo) | 🔍 em revisão |
+| 7 | README final com demo | ⏭️ próximo |
 
 Pendente para depois: suporte a PDF na ingestão.
 
 ## Próximo passo
 
-**PR 6: avaliação rodando no CI, só de recuperação (sem LLM).**
-- Job no GitHub Actions que roda `python -m rag_eval.evaluate --no-llm` com o modelo real de embeddings (com cache do download do modelo) e **falha se recall@3 ficar abaixo de um piso mínimo**, definido a partir dos números reais (hoje 100% com 800/150) com uma folga.
-- Publicar `reports/eval.json` como artefato do job, para ver por pergunta onde errou.
-- A geração (LLM) continua fora do CI: precisa de um Ollama com modelo baixado e é lenta em CPU.
-- Depois: testar outros `overlap` e `top_k=5` com a avaliação antes de mudar o padrão.
+**PR 7: README final com demo.**
+- O que é e por que importa, em poucas linhas, no topo.
+- Como usar em poucos passos (instalar, indexar, subir a API, perguntar, avaliar).
+- Print/GIF ou exemplo real de `/ask` com citações e a tabela de avaliação com os números reais.
+- Substituir a seção "Demo" (hoje "em breve").
+- Depois: testar outros `overlap` e `top_k=5` com a avaliação (agora com piso no CI) antes de mudar o padrão.
