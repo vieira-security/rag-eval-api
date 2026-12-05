@@ -85,7 +85,7 @@
 - Geração com LLM e testes `slow`/`ollama` continuam fora do CI.
 - Testes sem rede (embedder falso): `check_floors` passa acima e exatamente no piso, reprova cada métrica com a mensagem exata (listando as perguntas fora do top 3) e só confere o piso pedido; CLI passa com os pisos no valor medido, reprova com código 3, mensagem e relatório salvo, e recusa piso inválido (`1.5`, `-0.1`, texto).
 - README: subseção "Avaliação no CI" (o que roda, o piso e por quê, como baixar o `eval.json`), badge do workflow "Avaliação" e versões de Python.
-- Validação com o modelo real: o download do Hugging Face é bloqueado no sandbox de desenvolvimento, então a conferência com o modelo real é a do próprio job "Avaliação" no PR.
+- Validação com o modelo real: o download do Hugging Face é bloqueado no sandbox de desenvolvimento, então a conferência foi feita pelo próprio job "Avaliação" no PR: recall@1 54,5% (6/11), recall@3 100% (11/11), MRR 0.758 (os mesmos números do PR 5), "OK: pisos mínimos atendidos", artefato `eval-report` publicado e cache do modelo salvo. Os 4 jobs de lint/testes (3.11 a 3.14) passaram.
 - Nenhuma dependência nova (`uv.lock` inalterado). Nenhum segredo no código.
 
 ## Roadmap
